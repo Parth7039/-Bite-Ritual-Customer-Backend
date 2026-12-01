@@ -1,0 +1,412 @@
+
+import { Request, Response } from "express";
+import mongoose from "mongoose";
+import Order from "../models/Order";
+import { randomBytes } from "crypto";
+import Product from "../models/Product";
+import User from "../models/User";
+
+// GET /api/orders
+// Retrieve all orders belonging to the logged-in customer.
+export const getMyOrders = async (req: Request, res: Response) => {
+  try {
+    const orders = await Order.find({
+      user: req.userId,
+    })
+      .select("-__v")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      count: orders.length,
+      orders,
+    });
+  } catch (error) {
+    console.error("Get orders error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve your orders.",
+    });
+  }
+};
+
+// GET /api/orders/:orderId
+// Retrieve one order belonging to the logged-in customer.
+export const getOrderById = async (req: Request, res: Response) => {
+  try {
+    const orderId = String(req.params.orderId);
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID.",
+      });
+    }
+
+    const order = await Order.findOne({
+      _id: orderId,
+      user: req.userId,
+    }).select("-__v");
+
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      order,
+    });
+  } catch (error) {
+    console.error("Get order details error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve order details.",
+    });
+  }
+};
+
+
+
+// POST /api/orders
+export const createOrder = async (req: Request, res: Response) => {
+  const session = await mongoose.startSession();
+
+  try {
+    const { items, addressId, paymentMethod } = req.body;
+
+    // 1. Validate request
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Your cart is empty.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(String(addressId))) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a valid shipping address.",
+      });
+    }
+
+    // Online payment will be enabled after payment gateway integration.
+    if (paymentMethod !== "cod") {
+      return res.status(400).json({
+        success: false,
+        message: "Currently, only Cash on Delivery is available.",
+      });
+    }
+
+    // 2. Validate and combine duplicate product entries
+    const quantities = new Map<string, number>();
+
+    for (const item of items) {
+      if (
+        !item ||
+        typeof item.productId !== "string" ||
+        !mongoose.Types.ObjectId.isValid(item.productId) ||
+        !Number.isInteger(item.quantity) ||
+        item.quantity < 1 ||
+        item.quantity > 10
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "One or more cart items are invalid.",
+        });
+      }
+
+      const productId = item.productId;
+      const newQuantity =
+        (quantities.get(productId) || 0) + item.quantity;
+
+      if (newQuantity > 10) {
+        return res.status(400).json({
+          success: false,
+          message: "Maximum quantity per product is 10.",
+        });
+      }
+
+      quantities.set(productId, newQuantity);
+    }
+
+    let createdOrder: any = null;
+
+    // 3. Create order and update inventory atomically
+    await session.withTransaction(async () => {
+      const user = await User.findById(req.userId)
+        .select("addresses")
+        .session(session);
+
+      if (!user) {
+        throw new Error("USER_NOT_FOUND");
+      }
+
+      const selectedAddress = user.addresses.find(
+        (address) => address._id?.toString() === String(addressId)
+      );
+
+      if (!selectedAddress) {
+        throw new Error("ADDRESS_NOT_FOUND");
+      }
+
+      const orderItems = [];
+      let subtotal = 0;
+
+      for (const [productId, quantity] of quantities.entries()) {
+        // Check availability and decrement stock in one operation.
+        const product = await Product.findOneAndUpdate(
+          {
+            _id: productId,
+            isActive: true,
+            stock: { $gte: quantity },
+          },
+          {
+            $inc: { stock: -quantity },
+          },
+          {
+            new: true,
+            session,
+          }
+        );
+
+        if (!product) {
+          throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
+        }
+
+        const totalPrice = product.price * quantity;
+        subtotal += totalPrice;
+
+        orderItems.push({
+          productId: product._id.toString(),
+          name: product.name,
+          slug: product.slug,
+          image: product.images[0],
+          quantity,
+          unitPrice: product.price,
+          totalPrice,
+        });
+      }
+
+      // Temporary checkout configuration:
+      // Shipping is free until the actual shipping policy is decided.
+      const shippingCost = 0;
+      const discount = 0;
+      const totalAmount = subtotal + shippingCost - discount;
+
+      const orderNumber =
+        `BR-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`;
+
+      const order = await Order.create(
+        [
+          {
+            orderNumber,
+            user: req.userId,
+            items: orderItems,
+            shippingAddress: {
+              fullName: selectedAddress.fullName,
+              phone: selectedAddress.phone,
+              addressLine1: selectedAddress.addressLine1,
+              addressLine2: selectedAddress.addressLine2,
+              city: selectedAddress.city,
+              state: selectedAddress.state,
+              postalCode: selectedAddress.postalCode,
+              country: selectedAddress.country,
+            },
+            subtotal,
+            shippingCost,
+            discount,
+            totalAmount,
+            paymentMethod: "cod",
+            paymentStatus: "cod_pending",
+            orderStatus: "placed",
+            trackingHistory: [
+              {
+                status: "placed",
+                description: "Your order has been successfully placed.",
+                timestamp: new Date(),
+              },
+            ],
+          },
+        ],
+        { session }
+      );
+
+      createdOrder = order[0];
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Your order has been placed successfully.",
+      order: createdOrder,
+    });
+  } catch (error: any) {
+    console.error("Create order error:", error);
+
+    if (error.message === "USER_NOT_FOUND") {
+      return res.status(404).json({
+        success: false,
+        message: "User not found.",
+      });
+    }
+
+    if (error.message === "ADDRESS_NOT_FOUND") {
+      return res.status(404).json({
+        success: false,
+        message: "Selected shipping address was not found.",
+      });
+    }
+
+    if (error.message?.startsWith("PRODUCT_UNAVAILABLE:")) {
+      return res.status(409).json({
+        success: false,
+        message: "A product is unavailable or does not have enough stock. Please refresh your cart.",
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to place your order. Please try again.",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
+
+
+// PATCH /api/orders/:orderId/cancel
+// Cancel an eligible order and restore its inventory.
+export const cancelOrder = async (req: Request, res: Response) => {
+  const orderId = String(req.params.orderId);
+
+  if (!mongoose.Types.ObjectId.isValid(orderId)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid order ID.",
+    });
+  }
+
+  const session = await mongoose.startSession();
+
+  try {
+    let cancelledOrder: any = null;
+
+    await session.withTransaction(async () => {
+      // 1. Find the order belonging to the logged-in customer.
+      const order = await Order.findOne({
+        _id: orderId,
+        user: req.userId,
+      }).session(session);
+
+      if (!order) {
+        throw new Error("ORDER_NOT_FOUND");
+      }
+
+      // 2. Only allow cancellation before packing.
+      if (!["placed", "processing"].includes(order.orderStatus)) {
+        throw new Error("ORDER_CANNOT_BE_CANCELLED");
+      }
+
+      // 3. Paid or refunded orders require separate payment handling.
+      if (
+        order.paymentStatus === "paid" ||
+        order.paymentStatus === "refunded"
+      ) {
+        throw new Error("PAYMENT_REQUIRES_SEPARATE_HANDLING");
+      }
+
+      // 4. Update status conditionally to prevent duplicate cancellation.
+      const updatedOrder = await Order.findOneAndUpdate(
+        {
+          _id: orderId,
+          user: req.userId,
+          orderStatus: order.orderStatus,
+          paymentStatus: { $nin: ["paid", "refunded"] },
+        },
+        {
+          $set: {
+            orderStatus: "cancelled",
+          },
+          $push: {
+            trackingHistory: {
+              status: "cancelled",
+              description: "Your order has been cancelled successfully.",
+              timestamp: new Date(),
+            },
+          },
+        },
+        {
+          new: true,
+          session,
+        }
+      );
+
+      if (!updatedOrder) {
+        throw new Error("ORDER_ALREADY_UPDATED");
+      }
+
+      // 5. Restore stock for every item in the cancelled order.
+      for (const item of order.items) {
+        await Product.updateOne(
+          { _id: item.productId },
+          {
+            $inc: {
+              stock: item.quantity,
+            },
+          },
+          { session }
+        );
+      }
+
+      cancelledOrder = updatedOrder;
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Your order has been cancelled successfully.",
+      order: cancelledOrder,
+    });
+  } catch (error: any) {
+    console.error("Cancel order error:", error);
+
+    if (error.message === "ORDER_NOT_FOUND") {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found.",
+      });
+    }
+
+    if (error.message === "ORDER_CANNOT_BE_CANCELLED") {
+      return res.status(400).json({
+        success: false,
+        message: "This order can no longer be cancelled.",
+      });
+    }
+
+    if (error.message === "PAYMENT_REQUIRES_SEPARATE_HANDLING") {
+      return res.status(400).json({
+        success: false,
+        message: "This paid order requires separate refund handling.",
+      });
+    }
+
+    if (error.message === "ORDER_ALREADY_UPDATED") {
+      return res.status(409).json({
+        success: false,
+        message: "This order has already been updated. Please refresh.",
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to cancel your order. Please try again.",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
