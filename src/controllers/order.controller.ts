@@ -4,7 +4,7 @@ import mongoose from "mongoose";
 import Order from "../models/Order";
 import { randomBytes } from "crypto";
 import Product from "../models/Product";
-import User from "../models/User";
+import User, { IAddress } from "../models/User";
 
 // GET /api/orders
 // Retrieve all orders belonging to the logged-in customer.
@@ -148,7 +148,7 @@ export const createOrder = async (req: Request, res: Response) => {
       }
 
       const selectedAddress = user.addresses.find(
-        (address) => address._id?.toString() === String(addressId)
+        (address: IAddress) => address._id?.toString() === String(addressId)
       );
 
       if (!selectedAddress) {

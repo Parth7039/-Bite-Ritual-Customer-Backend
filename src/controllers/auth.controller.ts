@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 
-import User from "../models/User";
+import User, { UserRole } from "../models/User";
 import {
   generateToken,
   setAuthCookie,
@@ -26,10 +26,14 @@ const publicUser = (user: {
   _id: unknown;
   name: string;
   email: string;
+  role: UserRole;
+  isActive: boolean;
 }) => ({
   id: String(user._id),
   name: user.name,
   email: user.email,
+  role: user.role,
+  isActive: user.isActive,
 });
 
 export const register = async (req: Request, res: Response) => {
@@ -63,6 +67,8 @@ export const register = async (req: Request, res: Response) => {
       name,
       email,
       password: hashedPassword,
+      role: "Customer",
+      isActive: true,
     });
 
     const token = generateToken(String(user._id));
@@ -116,6 +122,12 @@ export const login = async (req: Request, res: Response) => {
         message: "Invalid email or password",
       });
     }
+    if (!user.isActive) {
+    return res.status(403).json({
+      success: false,
+      message: "Your account has been deactivated",
+    });
+  }
 
     const token = generateToken(String(user._id));
     setAuthCookie(res, token);
@@ -149,9 +161,20 @@ export const getMe = async (req: AuthRequest, res: Response) => {
     const user = await User.findById(req.userId);
 
     if (!user) {
+      clearAuthCookie(res);
+
       return res.status(404).json({
         success: false,
-        message: "Customer account not found",
+        message: "Account not found",
+      });
+    }
+
+    if (!user.isActive) {
+      clearAuthCookie(res);
+
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated",
       });
     }
 
@@ -164,7 +187,7 @@ export const getMe = async (req: AuthRequest, res: Response) => {
 
     return res.status(500).json({
       success: false,
-      message: "Unable to retrieve customer profile",
+      message: "Unable to retrieve account profile",
     });
   }
 };

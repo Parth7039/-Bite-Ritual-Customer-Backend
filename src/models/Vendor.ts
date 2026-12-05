@@ -1,0 +1,162 @@
+import mongoose, { Schema } from "mongoose";
+
+export type VendorStatus =
+  | "invited"
+  | "pending_review"
+  | "approved"
+  | "rejected"
+  | "suspended";
+
+export interface IVendorAddress {
+  addressLine1: string;
+  addressLine2?: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+}
+
+export interface IVendor {
+  user: mongoose.Types.ObjectId;
+
+  businessName: string;
+  contactName: string;
+  contactEmail: string;
+  contactPhone: string;
+
+  businessAddress?: IVendorAddress;
+
+  status: VendorStatus;
+
+  // Percentage set by the admin.
+  // Null means the commission rate has not yet been configured.
+  commissionRate: number | null;
+
+  rejectionReason?: string;
+
+  reviewedBy?: mongoose.Types.ObjectId;
+  reviewedAt?: Date;
+
+  invitationTokenHash?: string;
+  invitationExpiresAt?: Date;
+  invitationAcceptedAt?: Date;
+
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const vendorAddressSchema = new Schema<IVendorAddress>(
+  {
+    addressLine1: { type: String, required: true, trim: true },
+    addressLine2: { type: String, trim: true },
+    city: { type: String, required: true, trim: true },
+    state: { type: String, required: true, trim: true },
+    postalCode: { type: String, required: true, trim: true },
+    country: { type: String, required: true, default: "India" },
+  },
+  { _id: false }
+);
+
+const vendorSchema = new Schema<IVendor>(
+  {
+    user: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      unique: true,
+    },
+
+    businessName: {
+      type: String,
+      required: true,
+      trim: true,
+      minlength: 2,
+      maxlength: 150,
+    },
+
+    contactName: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 80,
+    },
+
+    contactEmail: {
+      type: String,
+      required: true,
+      lowercase: true,
+      trim: true,
+      maxlength: 254,
+    },
+
+    contactPhone: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 20,
+    },
+
+    businessAddress: {
+      type: vendorAddressSchema,
+      required: false,
+    },
+
+    status: {
+      type: String,
+      enum: [
+        "invited",
+        "pending_review",
+        "approved",
+        "rejected",
+        "suspended",
+      ],
+      default: "invited",
+      required: true,
+    },
+
+    commissionRate: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: null,
+    },
+
+    rejectionReason: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+    },
+
+    reviewedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+    },
+
+    reviewedAt: {
+      type: Date,
+    },
+
+    invitationTokenHash: {
+      type: String,
+      select: false,
+    },
+
+    invitationExpiresAt: {
+      type: Date,
+    },
+
+    invitationAcceptedAt: {
+      type: Date,
+    },
+  },
+  { timestamps: true }
+);
+
+vendorSchema.index({ status: 1 });
+vendorSchema.index({ businessName: 1 });
+
+const Vendor =
+  mongoose.models.Vendor ||
+  mongoose.model<IVendor>("Vendor", vendorSchema);
+
+export default Vendor;

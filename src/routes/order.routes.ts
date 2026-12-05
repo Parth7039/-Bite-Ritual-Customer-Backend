@@ -6,12 +6,16 @@ import {
   getOrderById,
   cancelOrder,
 } from "../controllers/order.controller";
-import { protect } from "../middleware/auth.middleware";
+
+import {
+  protect,
+  authorize,
+} from "../middleware/auth.middleware";
 
 const router = Router();
 
 // All order routes require authentication.
-router.use(protect);
+router.use(protect, authorize("customer"));
 
 // Retrieve all customer orders.
 router.get("/", getMyOrders);

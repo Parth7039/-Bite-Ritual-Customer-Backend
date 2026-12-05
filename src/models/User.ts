@@ -1,6 +1,8 @@
 
 import mongoose, { Document, Schema } from "mongoose";
 
+export type UserRole = "customer" | "vendor" | "admin";
+
 export interface IAddress {
   _id?: mongoose.Types.ObjectId;
   fullName: string;
@@ -18,6 +20,8 @@ export interface IUser extends Document {
   name: string;
   email: string;
   password: string;
+  role: UserRole;
+  isActive: boolean;
   addresses: IAddress[];
   createdAt: Date;
   updatedAt: Date;
@@ -59,6 +63,16 @@ const userSchema = new Schema<IUser>(
       required: true,
       select: false,
     },
+    role: {
+      type: String,
+      enum: ["customer", "vendor", "admin"],
+      default: "customer",
+      required: true,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
     addresses: {
       type: [addressSchema],
       default: [],
@@ -67,6 +81,7 @@ const userSchema = new Schema<IUser>(
   { timestamps: true }
 );
 
-const User = mongoose.model<IUser>("User", userSchema);
+const User =
+  mongoose.models.User || mongoose.model<IUser>("User", userSchema);
 
 export default User;

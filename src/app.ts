@@ -7,6 +7,8 @@ import accountRoutes from "./routes/account.routes";
 import authRoutes from "./routes/auth.routes";
 import orderRoutes from "./routes/order.routes";
 import productRoutes from "./routes/product.routes";
+import adminVendorRoutes from "./routes/adminVendor.routes";
+import vendorInvitationRoutes from "./routes/vendorInvitation.routes";
 
 const app = express();
 
@@ -44,5 +46,8 @@ app.use("/api/auth", authLimiter, authRoutes);
 app.use("/api/account", accountRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/products", productRoutes);
+app.use("/api/admin/vendors", adminVendorRoutes);
+app.use("/api/vendor-invitations", vendorInvitationRoutes);
+
 
 export default app;

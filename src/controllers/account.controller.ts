@@ -2,7 +2,7 @@
 import { Request, Response } from "express";
 import { z } from "zod";
 import mongoose from "mongoose";
-import User from "../models/User";
+import User, { IAddress } from "../models/User";
 import { AuthRequest } from "../middleware/auth.middleware";
 
 const profileSchema = z.object({
@@ -135,7 +135,7 @@ export const addAddress = async (req: AuthRequest, res: Response) => {
       parsed.data.isDefault || user.addresses.length === 0;
 
     if (shouldBeDefault) {
-      user.addresses.forEach((address) => {
+      user.addresses.forEach((address: IAddress) => {
         address.isDefault = false;
       });
     }
@@ -192,7 +192,7 @@ export const updateAddress = async (req: AuthRequest, res: Response) => {
     }
 
     const address = user.addresses.find(
-      (item) => String(item._id) === addressId
+      (item: IAddress) => String(item._id) === addressId
     );
 
     if (!address) {
@@ -205,7 +205,7 @@ export const updateAddress = async (req: AuthRequest, res: Response) => {
     const shouldBeDefault = parsed.data.isDefault;
 
     if (shouldBeDefault) {
-      user.addresses.forEach((item) => {
+      user.addresses.forEach((item: IAddress) => {
         item.isDefault = false;
       });
     }
@@ -251,7 +251,7 @@ export const deleteAddress = async (req: AuthRequest, res: Response) => {
     }
 
     const address = user.addresses.find(
-      (item) => String(item._id) === addressId
+      (item: IAddress) => String(item._id) === addressId
     );
 
     if (!address) {
@@ -264,7 +264,7 @@ export const deleteAddress = async (req: AuthRequest, res: Response) => {
     const wasDefault = address.isDefault;
 
     user.addresses = user.addresses.filter(
-      (item) => String(item._id) !== addressId
+      (item: IAddress) => String(item._id) !== addressId
     ) as typeof user.addresses;
 
     if (wasDefault && user.addresses.length > 0) {
@@ -311,7 +311,7 @@ export const setDefaultAddress = async (
     }
 
     const address = user.addresses.find(
-      (item) => String(item._id) === addressId
+      (item: IAddress) => String(item._id) === addressId
     );
 
     if (!address) {
@@ -321,7 +321,7 @@ export const setDefaultAddress = async (
       });
     }
 
-    user.addresses.forEach((item) => {
+    user.addresses.forEach((item: IAddress) => {
       item.isDefault = String(item._id) === addressId;
     });
 

@@ -1,6 +1,9 @@
 
 import { Router } from "express";
-import { protect } from "../middleware/auth.middleware";
+import {
+  protect,
+  authorize,
+} from "../middleware/auth.middleware";
 
 import {
   getAccount,
@@ -14,7 +17,7 @@ import {
 const router = Router();
 
 // All account endpoints require authentication.
-router.use(protect);
+router.use(protect, authorize("customer"));
 
 router.get("/", getAccount);
 router.patch("/profile", updateProfile);
