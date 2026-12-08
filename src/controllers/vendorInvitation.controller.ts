@@ -12,7 +12,16 @@ import { generateToken, setAuthCookie } from "../utils/token";
 
 const acceptInvitationSchema = z.object({
   token: z.string().regex(/^[a-f0-9]{64}$/i),
-  password: z.string().min(8).max(128),
+  password: z
+  .string()
+  .min(8, "Password must contain at least 8 characters")
+  .max(128)
+  .refine(
+    (password) => Buffer.byteLength(password, "utf8") <= 72,
+    {
+      message: "Password must not exceed 72 bytes",
+    }
+  ),
 });
 
 export const acceptVendorInvitation = async (
@@ -123,7 +132,7 @@ export const acceptVendorInvitation = async (
     await session.commitTransaction();
 
     const authToken = generateToken(String(user._id));
-    setAuthCookie(res, authToken);
+    setAuthCookie(res, authToken, "vendor");
 
     return res.status(200).json({
       success: true,
