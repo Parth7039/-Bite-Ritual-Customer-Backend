@@ -1,4 +1,4 @@
-import mongoose, { Schema } from "mongoose";
+import mongoose, { Schema, Types } from "mongoose";
 
 export type VendorStatus =
   | "invited"
@@ -36,6 +36,20 @@ export interface IVendor {
 
   reviewedBy?: mongoose.Types.ObjectId;
   reviewedAt?: Date;
+
+  // Vendor suspension information.
+  suspensionReason?: string;
+
+  suspendedBy?: Types.ObjectId;
+
+  suspendedAt?: Date;
+
+  // Vendor reactivation information.
+  reactivationReason?: string;
+
+  reactivatedBy?: Types.ObjectId;
+
+  reactivatedAt?: Date;
 
   invitationTokenHash?: string;
   invitationExpiresAt?: Date;
@@ -135,6 +149,40 @@ const vendorSchema = new Schema<IVendor>(
     reviewedAt: {
       type: Date,
     },
+
+    // Vendor suspension records.
+suspensionReason: {
+  type: String,
+  trim: true,
+  minlength: 10,
+  maxlength: 1000,
+},
+
+suspendedBy: {
+  type: Schema.Types.ObjectId,
+  ref: "User",
+},
+
+suspendedAt: {
+  type: Date,
+},
+
+// Vendor reactivation records.
+reactivationReason: {
+  type: String,
+  trim: true,
+  minlength: 10,
+  maxlength: 1000,
+},
+
+reactivatedBy: {
+  type: Schema.Types.ObjectId,
+  ref: "User",
+},
+
+reactivatedAt: {
+  type: Date,
+},
 
     invitationTokenHash: {
       type: String,

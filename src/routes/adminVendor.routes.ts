@@ -10,29 +10,66 @@ import {
   getVendors,
   getVendorById,
   resendVendorInvitation,
+  approveVendor,
+  rejectVendor,
+  suspendVendor,
+  reactivateVendor,
 } from "../controllers/adminVendor.Controller";
 
 const router = Router();
 
-// All admin vendor endpoints require admin access.
+// All routes require authenticated admin access.
 router.use(
   protect,
   authorize("admin")
 );
 
 // Retrieve all vendors.
-router.get("/", getVendors);
+router.get(
+  "/",
+  getVendors
+);
 
-// Retrieve a specific vendor.
-router.get("/:vendorId", getVendorById);
+// Retrieve individual vendor details.
+router.get(
+  "/:vendorId",
+  getVendorById
+);
 
-// Create vendor account and send invitation.
-router.post("/", createVendorInvitation);
+// Create and invite vendor.
+router.post(
+  "/",
+  createVendorInvitation
+);
 
-// Resend an existing vendor invitation.
+// Resend vendor invitation.
 router.post(
   "/:vendorId/resend-invitation",
   resendVendorInvitation
+);
+
+// Approve vendor application.
+router.patch(
+  "/:vendorId/approve",
+  approveVendor
+);
+
+// Reject vendor application.
+router.patch(
+  "/:vendorId/reject",
+  rejectVendor
+);
+
+// Suspend approved vendor.
+router.patch(
+  "/:vendorId/suspend",
+  suspendVendor
+);
+
+// Reactivate suspended vendor.
+router.patch(
+  "/:vendorId/reactivate",
+  reactivateVendor
 );
 
 export default router;

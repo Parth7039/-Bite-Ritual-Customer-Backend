@@ -7,21 +7,35 @@ import {
 
 import {
   getVendorProfile,
+  updateVendorProfile,
+  submitVendorOnboarding,
 } from "../controllers/vendor.controller";
 
 const router = Router();
 
 // All vendor endpoints require an authenticated
-// user with the vendor role.
+// account with the vendor role.
 router.use(
   protect,
   authorize("vendor")
 );
 
-// Retrieve authenticated vendor profile.
+// Retrieve vendor profile.
 router.get(
   "/profile",
   getVendorProfile
+);
+
+// Update business information.
+router.patch(
+  "/profile",
+  updateVendorProfile
+);
+
+// Submit business application for admin review.
+router.post(
+  "/onboarding/submit",
+  submitVendorOnboarding
 );
 
 export default router;

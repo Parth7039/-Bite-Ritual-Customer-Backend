@@ -11,6 +11,16 @@ import { AuthRequest } from "../middleware/auth.middleware";
 
 import { generateVendorInvitation } from "../utils/vendorInvitation";
 import { sendVendorInvitationEmail } from "../services/email.service";
+import {
+  approveVendorSchema,
+  rejectVendorSchema,
+  suspendVendorSchema,
+  reactivateVendorSchema,
+} from "../validators/adminVendor.validator";
+
+import {
+  completeVendorProfileSchema,
+} from "../validators/vendor.validator";
 
 const createVendorSchema = z.object({
   businessName: z.string().trim().min(2).max(150),
@@ -438,13 +448,17 @@ export const getVendorById = async (
     }
 
     // Retrieve vendor information.
-    const vendor = await Vendor.findById(vendorId)
+    const vendor = await Vendor.findById(
+      vendorId
+    )
       .select(
         "user businessName contactName contactEmail " +
-        "contactPhone businessAddress status " +
-        "commissionRate rejectionReason reviewedBy " +
-        "reviewedAt invitationExpiresAt " +
-        "invitationAcceptedAt createdAt updatedAt"
+        "contactPhone businessAddress status commissionRate " +
+        "rejectionReason reviewedBy reviewedAt " +
+        "suspensionReason suspendedBy suspendedAt " +
+        "reactivationReason reactivatedBy reactivatedAt " +
+        "invitationExpiresAt invitationAcceptedAt " +
+        "createdAt updatedAt"
       )
       .populate(
         "user",
@@ -452,6 +466,14 @@ export const getVendorById = async (
       )
       .populate(
         "reviewedBy",
+        "name email role"
+      )
+      .populate(
+        "suspendedBy",
+        "name email role"
+      )
+      .populate(
+        "reactivatedBy",
         "name email role"
       )
       .lean();
@@ -704,6 +726,879 @@ export const resendVendorInvitation = async (
       success: false,
       message:
         "Unable to resend vendor invitation",
+    });
+  }
+};
+
+// PATCH /api/admin/vendors/:vendorId/approve
+// Approve a submitted vendor application.
+export const approveVendor = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    const adminId = req.userId;
+
+    const vendorId = req.params.vendorId;
+
+    // Verify administrator authentication.
+    if (!adminId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    if (req.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Administrator access required",
+      });
+    }
+
+    // Validate vendor ID.
+    if (
+      typeof vendorId !== "string" ||
+      !mongoose.isValidObjectId(vendorId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid vendor ID",
+      });
+    }
+
+    // Validate request body.
+    const validation =
+      approveVendorSchema.safeParse(
+        req.body === undefined ? {} : req.body
+      );
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Approval does not accept additional fields",
+        errors:
+          validation.error.flatten().fieldErrors,
+        formErrors:
+          validation.error.flatten().formErrors,
+      });
+    }
+
+    // Retrieve current vendor information.
+    const vendor = await Vendor.findById(
+      vendorId
+    )
+      .select(
+        "user businessName contactName contactEmail " +
+        "contactPhone businessAddress status " +
+        "invitationAcceptedAt __v"
+      )
+      .lean();
+
+    if (!vendor) {
+      return res.status(404).json({
+        success: false,
+        message: "Vendor profile not found",
+      });
+    }
+
+    // Only submitted applications can be approved.
+    if (vendor.status !== "pending_review") {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "Only vendors awaiting administrative review can be approved",
+
+        currentStatus: vendor.status,
+      });
+    }
+
+    // Ensure invitation was accepted.
+    if (!vendor.invitationAcceptedAt) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The vendor has not accepted their invitation",
+      });
+    }
+
+    // Verify associated account.
+    const vendorUser = await User.findById(
+      vendor.user
+    )
+      .select("role isActive")
+      .lean();
+
+    if (
+      !vendorUser ||
+      vendorUser.role !== "vendor"
+    ) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The associated vendor account is invalid",
+      });
+    }
+
+    if (!vendorUser.isActive) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "A deactivated vendor account cannot be approved",
+      });
+    }
+
+    // Revalidate the stored business information
+    // using the existing onboarding validation rules.
+    const profileValidation =
+      completeVendorProfileSchema.safeParse({
+        businessName:
+          vendor.businessName,
+
+        contactName:
+          vendor.contactName,
+
+        contactEmail:
+          vendor.contactEmail,
+
+        contactPhone:
+          vendor.contactPhone,
+
+        businessAddress: vendor.businessAddress
+          ? {
+              addressLine1:
+                vendor.businessAddress.addressLine1,
+
+              addressLine2:
+                vendor.businessAddress.addressLine2,
+
+              city:
+                vendor.businessAddress.city,
+
+              state:
+                vendor.businessAddress.state,
+
+              postalCode:
+                vendor.businessAddress.postalCode,
+
+              country:
+                vendor.businessAddress.country,
+            }
+          : undefined,
+      });
+
+    if (!profileValidation.success) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The vendor's business profile is incomplete or invalid",
+
+        errors:
+          profileValidation.error.flatten().fieldErrors,
+      });
+    }
+
+    // Atomically approve the application.
+    const approvedVendor =
+      await Vendor.findOneAndUpdate(
+        {
+          _id: vendorId,
+
+          user: vendor.user,
+
+          status: "pending_review",
+
+          invitationAcceptedAt: {
+            $type: "date",
+          },
+
+          __v:
+            typeof vendor.__v === "number"
+              ? vendor.__v
+              : { $exists: false },
+        },
+        {
+          $set: {
+            status: "approved",
+
+            reviewedBy: adminId,
+
+            reviewedAt: new Date(),
+          },
+
+          // Remove any previous rejection reason.
+          $unset: {
+            rejectionReason: 1,
+          },
+
+          $inc: {
+            __v: 1,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+        }
+      )
+        .select(
+          "businessName contactName contactEmail " +
+          "status commissionRate reviewedBy " +
+          "reviewedAt updatedAt"
+        )
+        .populate(
+          "reviewedBy",
+          "name email role"
+        )
+        .lean();
+
+    // Prevent conflicting administrative decisions.
+    if (!approvedVendor) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The vendor application has changed. Refresh the application and try again.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+
+      message:
+        "Vendor application approved successfully",
+
+      vendor: approvedVendor,
+    });
+
+  } catch (error) {
+    console.error(
+      "Approve vendor error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+
+      message:
+        "Unable to approve vendor application",
+    });
+  }
+};
+
+// PATCH /api/admin/vendors/:vendorId/reject
+// Reject a submitted vendor application.
+export const rejectVendor = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    const adminId = req.userId;
+
+    const vendorId = req.params.vendorId;
+
+    // Verify administrator authentication.
+    if (!adminId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    if (req.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Administrator access required",
+      });
+    }
+
+    // Validate vendor ID.
+    if (
+      typeof vendorId !== "string" ||
+      !mongoose.isValidObjectId(vendorId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid vendor ID",
+      });
+    }
+
+    // Validate rejection reason.
+    const validation =
+      rejectVendorSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+
+        message:
+          "Please provide a valid rejection reason",
+
+        errors:
+          validation.error.flatten().fieldErrors,
+
+        formErrors:
+          validation.error.flatten().formErrors,
+      });
+    }
+
+    const { rejectionReason } =
+      validation.data;
+
+    // Retrieve current vendor.
+    const vendor = await Vendor.findById(
+      vendorId
+    )
+      .select(
+        "status invitationAcceptedAt __v"
+      )
+      .lean();
+
+    if (!vendor) {
+      return res.status(404).json({
+        success: false,
+        message: "Vendor profile not found",
+      });
+    }
+
+    // Only submitted applications can be rejected.
+    if (vendor.status !== "pending_review") {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "Only vendors awaiting administrative review can be rejected",
+
+        currentStatus: vendor.status,
+      });
+    }
+
+    // Verify invitation acceptance.
+    if (!vendor.invitationAcceptedAt) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The vendor has not accepted their invitation",
+      });
+    }
+
+    // Atomically reject the application.
+    const rejectedVendor =
+      await Vendor.findOneAndUpdate(
+        {
+          _id: vendorId,
+
+          status: "pending_review",
+
+          invitationAcceptedAt: {
+            $type: "date",
+          },
+
+          __v:
+            typeof vendor.__v === "number"
+              ? vendor.__v
+              : { $exists: false },
+        },
+        {
+          $set: {
+            status: "rejected",
+
+            rejectionReason,
+
+            reviewedBy: adminId,
+
+            reviewedAt: new Date(),
+          },
+
+          $inc: {
+            __v: 1,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+        }
+      )
+        .select(
+          "businessName contactName contactEmail " +
+          "status commissionRate rejectionReason " +
+          "reviewedBy reviewedAt updatedAt"
+        )
+        .populate(
+          "reviewedBy",
+          "name email role"
+        )
+        .lean();
+
+    if (!rejectedVendor) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The vendor application has changed. Refresh the application and try again.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+
+      message:
+        "Vendor application rejected successfully",
+
+      vendor: rejectedVendor,
+    });
+
+  } catch (error) {
+    console.error(
+      "Reject vendor error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+
+      message:
+        "Unable to reject vendor application",
+    });
+  }
+};
+
+// PATCH /api/admin/vendors/:vendorId/suspend
+// Temporarily restrict an approved vendor's selling access.
+export const suspendVendor = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    const adminId = req.userId;
+    const vendorId = req.params.vendorId;
+
+    // Verify administrator authentication.
+    if (!adminId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    if (req.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Administrator access required",
+      });
+    }
+
+    // Validate vendor ID.
+    if (
+      typeof vendorId !== "string" ||
+      !/^[a-fA-F0-9]{24}$/.test(vendorId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid vendor ID",
+      });
+    }
+
+    // Validate suspension reason.
+    const validation =
+      suspendVendorSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid suspension reason",
+        errors:
+          validation.error.flatten().fieldErrors,
+        formErrors:
+          validation.error.flatten().formErrors,
+      });
+    }
+
+    const { suspensionReason } =
+      validation.data;
+
+    // Retrieve current vendor status.
+    const vendor = await Vendor.findById(
+      vendorId
+    )
+      .select("status __v")
+      .lean();
+
+    if (!vendor) {
+      return res.status(404).json({
+        success: false,
+        message: "Vendor profile not found",
+      });
+    }
+
+    // Only approved vendors can be suspended.
+    if (vendor.status !== "approved") {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Only approved vendors can be suspended",
+        currentStatus: vendor.status,
+      });
+    }
+
+    // Atomically suspend the vendor.
+    const suspendedVendor =
+      await Vendor.findOneAndUpdate(
+        {
+          _id: vendorId,
+
+          status: "approved",
+
+          __v:
+            typeof vendor.__v === "number"
+              ? vendor.__v
+              : { $exists: false },
+        },
+        {
+          $set: {
+            status: "suspended",
+
+            suspensionReason,
+
+            suspendedBy: adminId,
+
+            suspendedAt: new Date(),
+          },
+
+          $inc: {
+            __v: 1,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+        }
+      )
+        .select(
+          "businessName contactName contactEmail " +
+          "status commissionRate reviewedBy reviewedAt " +
+          "suspensionReason suspendedBy suspendedAt " +
+          "reactivationReason reactivatedBy reactivatedAt " +
+          "updatedAt"
+        )
+        .populate(
+          "reviewedBy",
+          "name email role"
+        )
+        .populate(
+          "suspendedBy",
+          "name email role"
+        )
+        .populate(
+          "reactivatedBy",
+          "name email role"
+        )
+        .lean();
+
+    // Handle conflicting administrative operations.
+    if (!suspendedVendor) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Vendor information has changed. Refresh and try again.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+
+      message:
+        "Vendor suspended successfully. Selling privileges have been restricted.",
+
+      vendor: suspendedVendor,
+    });
+
+  } catch (error) {
+    console.error(
+      "Suspend vendor error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to suspend vendor",
+    });
+  }
+};
+
+// PATCH /api/admin/vendors/:vendorId/reactivate
+// Restore an eligible suspended vendor's selling access.
+export const reactivateVendor = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    const adminId = req.userId;
+    const vendorId = req.params.vendorId;
+
+    // Verify administrator authentication.
+    if (!adminId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    if (req.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Administrator access required",
+      });
+    }
+
+    // Validate vendor ID.
+    if (
+      typeof vendorId !== "string" ||
+      !/^[a-fA-F0-9]{24}$/.test(vendorId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid vendor ID",
+      });
+    }
+
+    // Validate reactivation reason.
+    const validation =
+      reactivateVendorSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid reactivation reason",
+        errors:
+          validation.error.flatten().fieldErrors,
+        formErrors:
+          validation.error.flatten().formErrors,
+      });
+    }
+
+    const { reactivationReason } =
+      validation.data;
+
+    // Retrieve current vendor information.
+    const vendor = await Vendor.findById(
+      vendorId
+    )
+      .select(
+        "user businessName contactName contactEmail " +
+        "contactPhone businessAddress status " +
+        "invitationAcceptedAt reviewedAt __v"
+      )
+      .lean();
+
+    if (!vendor) {
+      return res.status(404).json({
+        success: false,
+        message: "Vendor profile not found",
+      });
+    }
+
+    // Only suspended vendors can be reactivated.
+    if (vendor.status !== "suspended") {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Only suspended vendors can be reactivated",
+        currentStatus: vendor.status,
+      });
+    }
+
+    // Verify invitation acceptance.
+    if (!vendor.invitationAcceptedAt) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "The vendor has not accepted their invitation",
+      });
+    }
+
+    // Verify previous administrative approval.
+    if (!vendor.reviewedAt) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Previous administrative review information is unavailable",
+      });
+    }
+
+    // Verify associated vendor account.
+    const vendorUser = await User.findById(
+      vendor.user
+    )
+      .select("role isActive")
+      .lean();
+
+    if (
+      !vendorUser ||
+      vendorUser.role !== "vendor"
+    ) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "The associated vendor account is invalid",
+      });
+    }
+
+    if (vendorUser.isActive !== true) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "A deactivated vendor account cannot be reactivated",
+      });
+    }
+
+    // Revalidate the stored business information.
+    const profileValidation =
+      completeVendorProfileSchema.safeParse({
+        businessName:
+          vendor.businessName,
+
+        contactName:
+          vendor.contactName,
+
+        contactEmail:
+          vendor.contactEmail,
+
+        contactPhone:
+          vendor.contactPhone,
+
+        businessAddress: vendor.businessAddress
+          ? {
+              addressLine1:
+                vendor.businessAddress.addressLine1,
+
+              addressLine2:
+                vendor.businessAddress.addressLine2,
+
+              city:
+                vendor.businessAddress.city,
+
+              state:
+                vendor.businessAddress.state,
+
+              postalCode:
+                vendor.businessAddress.postalCode,
+
+              country:
+                vendor.businessAddress.country,
+            }
+          : undefined,
+      });
+
+    if (!profileValidation.success) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The vendor's business profile is incomplete or invalid",
+
+        errors:
+          profileValidation.error.flatten().fieldErrors,
+      });
+    }
+
+    // Atomically restore approved status.
+    const reactivatedVendor =
+      await Vendor.findOneAndUpdate(
+        {
+          _id: vendorId,
+
+          user: vendor.user,
+
+          status: "suspended",
+
+          invitationAcceptedAt: {
+            $type: "date",
+          },
+
+          reviewedAt: {
+            $type: "date",
+          },
+
+          __v:
+            typeof vendor.__v === "number"
+              ? vendor.__v
+              : { $exists: false },
+        },
+        {
+          $set: {
+            status: "approved",
+
+            reactivationReason,
+
+            reactivatedBy: adminId,
+
+            reactivatedAt: new Date(),
+          },
+
+          $inc: {
+            __v: 1,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+        }
+      )
+        .select(
+          "businessName contactName contactEmail " +
+          "status commissionRate reviewedBy reviewedAt " +
+          "suspensionReason suspendedBy suspendedAt " +
+          "reactivationReason reactivatedBy reactivatedAt " +
+          "updatedAt"
+        )
+        .populate(
+          "reviewedBy",
+          "name email role"
+        )
+        .populate(
+          "suspendedBy",
+          "name email role"
+        )
+        .populate(
+          "reactivatedBy",
+          "name email role"
+        )
+        .lean();
+
+    if (!reactivatedVendor) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "Vendor information has changed. Refresh and try again.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+
+      message:
+        "Vendor reactivated successfully. Approved business status has been restored.",
+
+      vendor: reactivatedVendor,
+    });
+
+  } catch (error) {
+    console.error(
+      "Reactivate vendor error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to reactivate vendor",
     });
   }
 };
