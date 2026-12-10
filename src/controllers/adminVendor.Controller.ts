@@ -16,6 +16,7 @@ import {
   rejectVendorSchema,
   suspendVendorSchema,
   reactivateVendorSchema,
+  updateVendorCommissionSchema,
 } from "../validators/adminVendor.validator";
 
 import {
@@ -449,35 +450,45 @@ export const getVendorById = async (
 
     // Retrieve vendor information.
     const vendor = await Vendor.findById(
-      vendorId
-    )
-      .select(
-        "user businessName contactName contactEmail " +
-        "contactPhone businessAddress status commissionRate " +
-        "rejectionReason reviewedBy reviewedAt " +
-        "suspensionReason suspendedBy suspendedAt " +
-        "reactivationReason reactivatedBy reactivatedAt " +
-        "invitationExpiresAt invitationAcceptedAt " +
-        "createdAt updatedAt"
-      )
-      .populate(
-        "user",
-        "name email role isActive createdAt updatedAt"
-      )
-      .populate(
-        "reviewedBy",
-        "name email role"
-      )
-      .populate(
-        "suspendedBy",
-        "name email role"
-      )
-      .populate(
-        "reactivatedBy",
-        "name email role"
-      )
-      .lean();
+  vendorId
+)
+  .select(
+    "user businessName contactName contactEmail " +
+    "contactPhone businessAddress status " +
 
+    "commissionRate commissionUpdatedBy " +
+    "commissionUpdatedAt commissionUpdateReason " +
+
+    "rejectionReason reviewedBy reviewedAt " +
+
+    "suspensionReason suspendedBy suspendedAt " +
+
+    "reactivationReason reactivatedBy reactivatedAt " +
+
+    "invitationExpiresAt invitationAcceptedAt " +
+    "createdAt updatedAt"
+  )
+  .populate(
+    "user",
+    "name email role isActive createdAt updatedAt"
+  )
+  .populate(
+    "reviewedBy",
+    "name email role"
+  )
+  .populate(
+    "suspendedBy",
+    "name email role"
+  )
+  .populate(
+    "reactivatedBy",
+    "name email role"
+  )
+  .populate(
+    "commissionUpdatedBy",
+    "name email role"
+  )
+  .lean();
     // Check whether vendor exists.
     if (!vendor) {
       return res.status(404).json({
@@ -1599,6 +1610,252 @@ export const reactivateVendor = async (
     return res.status(500).json({
       success: false,
       message: "Unable to reactivate vendor",
+    });
+  }
+};
+
+// PATCH /api/admin/vendors/:vendorId/commission
+// Configure or update a vendor's marketplace commission.
+export const updateVendorCommission = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    const adminId = req.userId;
+    const vendorId = req.params.vendorId;
+
+    // Verify authentication.
+    if (!adminId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    // Verify administrator authorization.
+    if (req.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Administrator access required",
+      });
+    }
+
+    // Validate vendor ObjectId.
+    if (
+      typeof vendorId !== "string" ||
+      !/^[a-fA-F0-9]{24}$/.test(vendorId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid vendor ID",
+      });
+    }
+
+    // Validate request body.
+    const validation =
+      updateVendorCommissionSchema.safeParse(
+        req.body
+      );
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+
+        message:
+          "Please provide valid commission information",
+
+        errors:
+          validation.error.flatten().fieldErrors,
+
+        formErrors:
+          validation.error.flatten().formErrors,
+      });
+    }
+
+    const {
+      commissionRate,
+      commissionUpdateReason,
+    } = validation.data;
+
+    // Normalize commission to two decimal places.
+    const normalizedCommissionRate =
+      Math.round(commissionRate * 100) / 100;
+
+    // Retrieve current vendor information.
+    const vendor = await Vendor.findById(
+      vendorId
+    )
+      .select(
+        "user status commissionRate " +
+        "invitationAcceptedAt reviewedAt __v"
+      )
+      .lean();
+
+    if (!vendor) {
+      return res.status(404).json({
+        success: false,
+        message: "Vendor profile not found",
+      });
+    }
+
+    // Commission configuration is available only
+    // for approved or suspended vendors.
+    if (
+      vendor.status !== "approved" &&
+      vendor.status !== "suspended"
+    ) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "Commission can only be configured for approved or suspended vendors",
+
+        currentStatus: vendor.status,
+      });
+    }
+
+    // Verify invitation acceptance and
+    // previous administrative review.
+    if (
+      !vendor.invitationAcceptedAt ||
+      !vendor.reviewedAt
+    ) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "Vendor onboarding and administrative approval must be completed before configuring commission",
+      });
+    }
+
+    // Verify associated vendor account.
+    const vendorUser = await User.findById(
+      vendor.user
+    )
+      .select("role")
+      .lean();
+
+    if (
+      !vendorUser ||
+      vendorUser.role !== "vendor"
+    ) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The associated vendor account is invalid",
+      });
+    }
+
+    // Prevent unnecessary updates when the
+    // requested commission is already configured.
+    if (
+      vendor.commissionRate ===
+      normalizedCommissionRate
+    ) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "The vendor already has this commission rate configured",
+      });
+    }
+
+    const previousCommissionRate =
+      vendor.commissionRate ?? null;
+
+    // Atomically update commission configuration.
+    const updatedVendor =
+      await Vendor.findOneAndUpdate(
+        {
+          _id: vendorId,
+
+          user: vendor.user,
+
+          status: vendor.status,
+
+          invitationAcceptedAt: {
+            $type: "date",
+          },
+
+          reviewedAt: {
+            $type: "date",
+          },
+
+          __v:
+            typeof vendor.__v === "number"
+              ? vendor.__v
+              : { $exists: false },
+        },
+        {
+          $set: {
+            commissionRate:
+              normalizedCommissionRate,
+
+            commissionUpdatedBy:
+              adminId,
+
+            commissionUpdatedAt:
+              new Date(),
+
+            commissionUpdateReason,
+          },
+
+          $inc: {
+            __v: 1,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+        }
+      )
+        .select(
+          "businessName contactName contactEmail " +
+          "status commissionRate commissionUpdatedBy " +
+          "commissionUpdatedAt commissionUpdateReason " +
+          "updatedAt"
+        )
+        .populate(
+          "commissionUpdatedBy",
+          "name email role"
+        )
+        .lean();
+
+    // Handle concurrent administrative changes.
+    if (!updatedVendor) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "Vendor information has changed. Refresh and try again.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+
+      message:
+        previousCommissionRate === null
+          ? "Vendor commission configured successfully"
+          : "Vendor commission updated successfully",
+
+      previousCommissionRate,
+
+      vendor: updatedVendor,
+    });
+
+  } catch (error) {
+    console.error(
+      "Update vendor commission error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+
+      message:
+        "Unable to update vendor commission",
     });
   }
 };

@@ -13,9 +13,15 @@ import {
 const vendorProfileFields =
   "user businessName contactName contactEmail " +
   "contactPhone businessAddress status " +
-  "commissionRate rejectionReason reviewedAt " +
+
+  "commissionRate commissionUpdatedAt " +
+  "commissionUpdateReason " +
+
+  "rejectionReason reviewedAt " +
+
   "suspensionReason suspendedAt " +
   "reactivationReason reactivatedAt " +
+
   "invitationAcceptedAt createdAt updatedAt";
 
 // GET /api/vendor/profile
@@ -127,11 +133,25 @@ export const getVendorProfile = async (
       canEditProfile &&
       isBusinessProfileComplete;
 
-    const canSell =
-      hasAcceptedInvitation &&
-      isBusinessProfileComplete &&
-      isApproved &&
-      hasActiveAccount;
+    // Verify that a valid marketplace commission
+// has been configured for this vendor.
+const hasConfiguredCommission =
+  typeof vendor.commissionRate === "number" &&
+  Number.isFinite(vendor.commissionRate) &&
+  vendor.commissionRate >= 0 &&
+  vendor.commissionRate <= 100 &&
+  Math.abs(
+    vendor.commissionRate * 100 -
+      Math.round(vendor.commissionRate * 100)
+  ) < 1e-8;
+
+// Vendor must satisfy every selling requirement.
+const canSell =
+  hasAcceptedInvitation &&
+  isBusinessProfileComplete &&
+  isApproved &&
+  hasActiveAccount &&
+  hasConfiguredCommission;
 
     return res.status(200).json({
       success: true,
@@ -153,6 +173,7 @@ export const getVendorProfile = async (
       permissions: {
         canEditProfile,
         canSubmitOnboarding,
+        hasConfiguredCommission,
         canSell,
       },
     });

@@ -30,7 +30,15 @@ export interface IVendor {
 
   // Percentage set by the admin.
   // Null means the commission rate has not yet been configured.
+  // Marketplace commission configuration.
   commissionRate: number | null;
+
+  // Commission administration records.
+  commissionUpdatedBy?: Types.ObjectId;
+
+  commissionUpdatedAt?: Date;
+
+  commissionUpdateReason?: string;
 
   rejectionReason?: string;
 
@@ -128,12 +136,72 @@ const vendorSchema = new Schema<IVendor>(
       required: true,
     },
 
-    commissionRate: {
-      type: Number,
-      min: 0,
-      max: 100,
-      default: null,
-    },
+    // Marketplace commission percentage.
+      commissionRate: {
+        type: Number,
+
+        default: null,
+
+        min: [
+          0,
+          "Commission rate cannot be below 0%",
+        ],
+
+        max: [
+          100,
+          "Commission rate cannot exceed 100%",
+        ],
+
+        validate: {
+          validator: (value: number | null) => {
+            if (value === null) {
+              return true;
+            }
+
+            if (!Number.isFinite(value)) {
+              return false;
+            }
+
+            // Allow a maximum of two decimal places.
+            const scaled = value * 100;
+
+            return (
+              Math.abs(
+                scaled - Math.round(scaled)
+              ) < 1e-8
+            );
+          },
+
+          message:
+            "Commission rate must contain a maximum of two decimal places",
+        },
+      },
+
+      // Administrator responsible for the
+// latest commission configuration.
+commissionUpdatedBy: {
+  type: Schema.Types.ObjectId,
+
+  ref: "User",
+},
+
+// Date and time of the latest
+// commission configuration.
+commissionUpdatedAt: {
+  type: Date,
+},
+
+// Reason for configuring or
+// modifying the commission rate.
+commissionUpdateReason: {
+  type: String,
+
+  trim: true,
+
+  minlength: 10,
+
+  maxlength: 1000,
+},
 
     rejectionReason: {
       type: String,

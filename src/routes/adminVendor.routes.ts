@@ -14,6 +14,7 @@ import {
   rejectVendor,
   suspendVendor,
   reactivateVendor,
+  updateVendorCommission,
 } from "../controllers/adminVendor.Controller";
 
 const router = Router();
@@ -70,6 +71,12 @@ router.patch(
 router.patch(
   "/:vendorId/reactivate",
   reactivateVendor
+);
+
+// Configure or update vendor commission.
+router.patch(
+  "/:vendorId/commission",
+  updateVendorCommission
 );
 
 export default router;

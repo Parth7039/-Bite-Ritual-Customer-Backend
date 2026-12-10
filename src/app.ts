@@ -11,6 +11,7 @@ import productRoutes from "./routes/product.routes";
 import adminVendorRoutes from "./routes/adminVendor.routes";
 import vendorInvitationRoutes from "./routes/vendorInvitation.routes";
 import vendorRoutes from "./routes/vendor.routes";
+import adminDashboardRoutes from "./routes/adminDashboard.routes";
 
 const app = express();
 
@@ -92,6 +93,11 @@ app.use("/api/admin/vendors", adminVendorRoutes);
 app.use(
   "/api/vendor-invitations",
   vendorInvitationRoutes
+);
+
+app.use(
+  "/api/admin/dashboard",
+  adminDashboardRoutes
 );
 
 export default app;
