@@ -24,6 +24,24 @@ export type ProductApprovalStatus =
   | "approved"
   | "rejected";
 
+export interface IProductImageAsset {
+  assetId: string;
+
+  publicId: string;
+
+  secureUrl: string;
+
+  width: number;
+
+  height: number;
+
+  format: string;
+
+  bytes: number;
+
+  uploadedAt: Date;
+}
+
 // Product document interface.
 export interface IProduct extends Document {
   // Product ownership.
@@ -38,7 +56,11 @@ export interface IProduct extends Document {
   category: ProductCategory;
 
   // Product images.
+  // Customer-facing product image URLs.
   images: string[];
+
+  // Cloudinary asset management information.
+  imageAssets: IProductImageAsset[];
 
   // Pricing and inventory.
   price: number;
@@ -85,6 +107,93 @@ const isValidPrice = (value: number): boolean => {
     Math.abs(scaled - Math.round(scaled)) < 1e-8
   );
 };
+
+// Cloudinary product image metadata.
+const productImageAssetSchema =
+  new Schema<IProductImageAsset>(
+    {
+      assetId: {
+        type: String,
+        required: true,
+        trim: true,
+      },
+
+      publicId: {
+        type: String,
+        required: true,
+        trim: true,
+      },
+
+      secureUrl: {
+        type: String,
+        required: true,
+        trim: true,
+
+        validate: {
+          validator: (value: string) => {
+            try {
+              const url = new URL(value);
+
+              return (
+                url.protocol === "https:" &&
+                url.hostname === "res.cloudinary.com"
+              );
+            } catch {
+              return false;
+            }
+          },
+
+          message:
+            "Invalid Cloudinary image URL",
+        },
+      },
+
+      width: {
+        type: Number,
+        required: true,
+        min: 1,
+
+        validate: Number.isSafeInteger,
+      },
+
+      height: {
+        type: Number,
+        required: true,
+        min: 1,
+
+        validate: Number.isSafeInteger,
+      },
+
+      format: {
+        type: String,
+        required: true,
+
+        enum: [
+          "jpg",
+          "jpeg",
+          "png",
+          "webp",
+        ],
+      },
+
+      bytes: {
+        type: Number,
+        required: true,
+        min: 1,
+
+        validate: Number.isSafeInteger,
+      },
+
+      uploadedAt: {
+        type: Date,
+        required: true,
+        default: Date.now,
+      },
+    },
+    {
+      _id: false,
+    }
+  );
 
 const productSchema = new Schema<IProduct>(
   {
@@ -171,19 +280,61 @@ const productSchema = new Schema<IProduct>(
     // -----------------------------------------
     // Product images.
     // -----------------------------------------
-    images: {
-      type: [String],
-      default: [],
+    // Customer-facing image URLs.
+images: {
+  type: [String],
 
-      validate: {
-        validator: (images: string[]) => {
-          return images.length <= 5;
-        },
+  default: [],
 
-        message:
-          "A product cannot contain more than five images",
-      },
+  validate: {
+    validator: (images: string[]) => {
+      return (
+        Array.isArray(images) &&
+        images.length <= 5 &&
+        new Set(images).size === images.length
+      );
     },
+
+    message:
+      "A product can contain up to five unique images",
+  },
+},
+
+// Cloudinary asset information.
+imageAssets: {
+  type: [productImageAssetSchema],
+
+  default: [],
+
+  validate: {
+    validator: (
+      assets: IProductImageAsset[]
+    ) => {
+      if (
+        !Array.isArray(assets) ||
+        assets.length > 5
+      ) {
+        return false;
+      }
+
+      const publicIds = assets.map(
+        (asset) => asset.publicId
+      );
+
+      const assetIds = assets.map(
+        (asset) => asset.assetId
+      );
+
+      return (
+        new Set(publicIds).size === assets.length &&
+        new Set(assetIds).size === assets.length
+      );
+    },
+
+    message:
+      "A product can contain up to five unique Cloudinary assets",
+  },
+},
 
     // -----------------------------------------
     // Product pricing.
@@ -390,6 +541,31 @@ productSchema.pre("validate", function () {
       "Administratively restricted products cannot be published"
     );
   }
+
+  // Vendor product URLs must correspond to
+// backend-managed Cloudinary image assets.
+if (this.ownershipType === "vendor") {
+  const images = this.images ?? [];
+
+  const assets = this.imageAssets ?? [];
+
+  const assetUrls = assets.map(
+    (asset) => asset.secureUrl
+  );
+
+  const imagesAreSynchronized =
+    images.length === assetUrls.length &&
+    images.every(
+      (url, index) => url === assetUrls[index]
+    );
+
+  if (!imagesAreSynchronized) {
+    this.invalidate(
+      "images",
+      "Product images must match their Cloudinary assets"
+    );
+  }
+}
 });
 
 // -----------------------------------------

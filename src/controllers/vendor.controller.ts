@@ -1,6 +1,7 @@
 import { Response } from "express";
 
 import Vendor from "../models/Vendor";
+import { evaluateVendorEligibility } from "../utils/vendorEligibility";
 
 import { AuthRequest } from "../middleware/auth.middleware";
 
@@ -55,51 +56,15 @@ export const getVendorProfile = async (
       });
     }
 
-    const hasAcceptedInvitation = Boolean(
-      vendor.invitationAcceptedAt
-    );
-
-    const hasBusinessAddress = Boolean(
-      vendor.businessAddress?.addressLine1 &&
-      vendor.businessAddress?.city &&
-      vendor.businessAddress?.state &&
-      vendor.businessAddress?.postalCode &&
-      vendor.businessAddress?.country
-    );
-
-    // Use the same validation rules as submission.
-    const profileValidation =
-      completeVendorProfileSchema.safeParse({
-        businessName: vendor.businessName,
-        contactName: vendor.contactName,
-        contactEmail: vendor.contactEmail,
-        contactPhone: vendor.contactPhone,
-
-        businessAddress: vendor.businessAddress
-          ? {
-              addressLine1:
-                vendor.businessAddress.addressLine1,
-
-              addressLine2:
-                vendor.businessAddress.addressLine2,
-
-              city:
-                vendor.businessAddress.city,
-
-              state:
-                vendor.businessAddress.state,
-
-              postalCode:
-                vendor.businessAddress.postalCode,
-
-              country:
-                vendor.businessAddress.country,
-            }
-          : undefined,
-      });
-
-    const isBusinessProfileComplete =
-      profileValidation.success;
+    const {
+      hasAcceptedInvitation,
+      hasBusinessAddress,
+      isBusinessProfileComplete,
+      isApproved,
+      hasActiveAccount,
+      hasConfiguredCommission,
+      canSell,
+    } = evaluateVendorEligibility(vendor, vendor.user ?? null);
 
     const isOnboardingSubmitted =
       hasAcceptedInvitation &&
@@ -110,19 +75,12 @@ export const getVendorProfile = async (
         "suspended",
       ].includes(vendor.status);
 
-    const isApproved =
-      vendor.status === "approved";
-
     const hasCompletedApproval =
       vendor.status === "approved" ||
       (
         vendor.status === "suspended" &&
         Boolean(vendor.reviewedAt)
       );
-
-    const hasActiveAccount =
-      vendor.user?.role === "vendor" &&
-      vendor.user?.isActive === true;
 
     const canEditProfile =
       hasAcceptedInvitation &&
@@ -132,26 +90,6 @@ export const getVendorProfile = async (
     const canSubmitOnboarding =
       canEditProfile &&
       isBusinessProfileComplete;
-
-    // Verify that a valid marketplace commission
-// has been configured for this vendor.
-const hasConfiguredCommission =
-  typeof vendor.commissionRate === "number" &&
-  Number.isFinite(vendor.commissionRate) &&
-  vendor.commissionRate >= 0 &&
-  vendor.commissionRate <= 100 &&
-  Math.abs(
-    vendor.commissionRate * 100 -
-      Math.round(vendor.commissionRate * 100)
-  ) < 1e-8;
-
-// Vendor must satisfy every selling requirement.
-const canSell =
-  hasAcceptedInvitation &&
-  isBusinessProfileComplete &&
-  isApproved &&
-  hasActiveAccount &&
-  hasConfiguredCommission;
 
     return res.status(200).json({
       success: true,

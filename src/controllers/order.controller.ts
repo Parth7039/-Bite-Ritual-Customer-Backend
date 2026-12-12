@@ -1,5 +1,6 @@
 
-import { Request, Response } from "express";
+import { Response } from "express";
+import { AuthRequest } from "../middleware/auth.middleware";
 import mongoose from "mongoose";
 import Order from "../models/Order";
 import { randomBytes } from "crypto";
@@ -8,7 +9,14 @@ import User, { IAddress } from "../models/User";
 
 // GET /api/orders
 // Retrieve all orders belonging to the logged-in customer.
-export const getMyOrders = async (req: Request, res: Response) => {
+export const getMyOrders = async (req: AuthRequest, res: Response) => {
+  if (!req.userId) {
+    return res.status(401).json({ success: false, message: "Authentication required." });
+  }
+  if (req.role !== "customer") {
+    return res.status(403).json({ success: false, message: "Customer access required." });
+  }
+
   try {
     const orders = await Order.find({
       user: req.userId,
@@ -34,7 +42,14 @@ export const getMyOrders = async (req: Request, res: Response) => {
 
 // GET /api/orders/:orderId
 // Retrieve one order belonging to the logged-in customer.
-export const getOrderById = async (req: Request, res: Response) => {
+export const getOrderById = async (req: AuthRequest, res: Response) => {
+  if (!req.userId) {
+    return res.status(401).json({ success: false, message: "Authentication required." });
+  }
+  if (req.role !== "customer") {
+    return res.status(403).json({ success: false, message: "Customer access required." });
+  }
+
   try {
     const orderId = String(req.params.orderId);
 
@@ -74,7 +89,14 @@ export const getOrderById = async (req: Request, res: Response) => {
 
 
 // POST /api/orders
-export const createOrder = async (req: Request, res: Response) => {
+export const createOrder = async (req: AuthRequest, res: Response) => {
+  if (!req.userId) {
+    return res.status(401).json({ success: false, message: "Authentication required." });
+  }
+  if (req.role !== "customer") {
+    return res.status(403).json({ success: false, message: "Customer access required." });
+  }
+
   const session = await mongoose.startSession();
 
   try {
@@ -121,7 +143,7 @@ export const createOrder = async (req: Request, res: Response) => {
         });
       }
 
-      const productId = item.productId;
+      const productId = item.productId.toLowerCase();
       const newQuantity =
         (quantities.get(productId) || 0) + item.quantity;
 
@@ -163,11 +185,16 @@ export const createOrder = async (req: Request, res: Response) => {
         const product = await Product.findOneAndUpdate(
           {
             _id: productId,
+            ownershipType: "platform",
+            vendor: null,
+            approvalStatus: "approved",
             isActive: true,
+            isArchived: false,
+            isAdminRestricted: false,
             stock: { $gte: quantity },
           },
           {
-            $inc: { stock: -quantity },
+            $inc: { stock: -quantity, __v: 1 },
           },
           {
             new: true,
@@ -281,7 +308,14 @@ export const createOrder = async (req: Request, res: Response) => {
 
 // PATCH /api/orders/:orderId/cancel
 // Cancel an eligible order and restore its inventory.
-export const cancelOrder = async (req: Request, res: Response) => {
+export const cancelOrder = async (req: AuthRequest, res: Response) => {
+  if (!req.userId) {
+    return res.status(401).json({ success: false, message: "Authentication required." });
+  }
+  if (req.role !== "customer") {
+    return res.status(403).json({ success: false, message: "Customer access required." });
+  }
+
   const orderId = String(req.params.orderId);
 
   if (!mongoose.Types.ObjectId.isValid(orderId)) {
@@ -357,6 +391,7 @@ export const cancelOrder = async (req: Request, res: Response) => {
           {
             $inc: {
               stock: item.quantity,
+              __v: 1,
             },
           },
           { session }
