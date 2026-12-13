@@ -198,3 +198,97 @@ limit: z
 export type GetVendorProductsQuery = z.infer<
   typeof getVendorProductsQuerySchema
 >;
+
+// Product document version for concurrency protection.
+export const productVersionSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER);
+
+// Validate product information updates.
+export const updateVendorProductSchema = z
+  .object({
+    version: productVersionSchema,
+
+    name: z
+      .string()
+      .trim()
+      .min(2)
+      .max(200)
+      .optional(),
+
+    sku: productSkuSchema.optional(),
+
+    description: z
+      .string()
+      .trim()
+      .min(1)
+      .max(10000)
+      .optional(),
+
+    category: productCategorySchema.optional(),
+
+    price: productPriceSchema.optional(),
+
+    compareAtPrice: productPriceSchema
+      .nullable()
+      .optional(),
+
+    // Explicitly return an approved or rejected
+    // product to draft for further editing.
+    returnToDraft: z.literal(true).optional(),
+  })
+  .strict()
+  .superRefine((data, context) => {
+    const { version, ...updates } = data;
+
+    if (Object.keys(updates).length === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Provide at least one product update.",
+      });
+    }
+
+    if (
+      data.price !== undefined &&
+      data.compareAtPrice !== undefined &&
+      data.compareAtPrice !== null &&
+      data.compareAtPrice <= data.price
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["compareAtPrice"],
+        message:
+          "Comparison price must be greater than the selling price.",
+      });
+    }
+  });
+
+// Validate inventory updates.
+export const updateVendorProductStockSchema = z
+  .object({
+    version: productVersionSchema,
+
+    stock: productStockSchema,
+  })
+  .strict();
+
+// Validate archive request.
+export const archiveVendorProductSchema = z
+  .object({
+    version: productVersionSchema,
+  })
+  .strict();
+
+export type UpdateVendorProductInput = z.infer<
+  typeof updateVendorProductSchema
+>;
+
+export type UpdateVendorProductStockInput = z.infer<
+  typeof updateVendorProductStockSchema
+>;
+
+export type ArchiveVendorProductInput = z.infer<
+  typeof archiveVendorProductSchema
+>;

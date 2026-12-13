@@ -827,6 +827,28 @@ export const getVendorProductById = async (
     const isPublished =
       product.isActive === true;
 
+    const canModifyProduct =
+  canSell &&
+  !isArchived &&
+  !isRestricted &&
+  (
+    isEditableStatus ||
+    isApproved
+  );
+
+const canEditProduct = canModifyProduct;
+
+const canUpdateStock = canModifyProduct;
+
+const canArchiveProduct = canModifyProduct;
+
+const canReturnToDraft =
+  canModifyProduct &&
+  (
+    isApproved ||
+    product.approvalStatus === "rejected"
+  );
+
     const canManageImages =
       canSell &&
       !isArchived &&
@@ -878,16 +900,24 @@ export const getVendorProductById = async (
       },
 
       permissions: {
-        canSell,
+  canSell,
 
-        canManageImages,
+  canEditProduct,
 
-        canUploadImage:
-          canManageImages && images.length < 5,
+  canUpdateStock,
 
-        canRemoveImage:
-          canManageImages && imageAssets.length > 0,
-      },
+  canArchiveProduct,
+
+  canReturnToDraft,
+
+  canManageImages,
+
+  canUploadImage:
+    canManageImages && images.length < 5,
+
+  canRemoveImage:
+    canManageImages && imageAssets.length > 0,
+},
 
       lifecycle: {
         isEditableStatus,

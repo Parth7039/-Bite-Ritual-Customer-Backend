@@ -25,39 +25,55 @@ import {
   removeVendorProductImage,
 } from "../controllers/vendorProductImage.controller";
 
+import {
+  updateVendorProduct,
+  updateVendorProductStock,
+  archiveVendorProduct,
+} from "../controllers/vendorProductMutation.controller";
+
 const router = Router();
 
-// All routes require authenticated vendor access.
+// All endpoints require authenticated vendor access.
 router.use(
   protect,
   authorize("vendor"),
   requireVendorProfile
 );
 
-// GET /api/vendor/products
-// Retrieve the vendor's product catalogue.
+// Retrieve vendor products.
 router.get(
   "/",
   getVendorProducts
 );
 
-// GET /api/vendor/products/:productId
-// Retrieve individual product details.
+// Retrieve individual product.
 router.get(
   "/:productId",
   getVendorProductById
 );
 
-// POST /api/vendor/products
-// Create a new product draft.
+// Create product draft.
 router.post(
   "/",
   requireVendorSellingEligibility,
   createVendorProduct
 );
 
-// POST /api/vendor/products/:productId/images
-// Upload a product image.
+// Update product information.
+router.patch(
+  "/:productId",
+  requireVendorSellingEligibility,
+  updateVendorProduct
+);
+
+// Update product inventory.
+router.patch(
+  "/:productId/stock",
+  requireVendorSellingEligibility,
+  updateVendorProductStock
+);
+
+// Upload product image.
 router.post(
   "/:productId/images",
   requireVendorSellingEligibility,
@@ -65,12 +81,18 @@ router.post(
   addVendorProductImage
 );
 
-// DELETE /api/vendor/products/:productId/images/:assetId
-// Remove a product image.
+// Remove product image.
 router.delete(
   "/:productId/images/:assetId",
   requireVendorSellingEligibility,
   removeVendorProductImage
+);
+
+// Archive product.
+router.delete(
+  "/:productId",
+  requireVendorSellingEligibility,
+  archiveVendorProduct
 );
 
 export default router;
