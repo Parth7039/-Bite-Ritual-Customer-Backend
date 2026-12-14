@@ -31,6 +31,10 @@ import {
   archiveVendorProduct,
 } from "../controllers/vendorProductMutation.controller";
 
+import {
+  submitVendorProduct,
+} from "../controllers/vendorProductReview.controller";
+
 const router = Router();
 
 // All endpoints require authenticated vendor access.
@@ -93,6 +97,13 @@ router.delete(
   "/:productId",
   requireVendorSellingEligibility,
   archiveVendorProduct
+);
+
+// Submit a product for administrative review.
+router.post(
+  "/:productId/submit",
+  requireVendorSellingEligibility,
+  submitVendorProduct
 );
 
 export default router;

@@ -292,3 +292,14 @@ export type UpdateVendorProductStockInput = z.infer<
 export type ArchiveVendorProductInput = z.infer<
   typeof archiveVendorProductSchema
 >;
+
+// Validate product submission request.
+export const submitVendorProductSchema = z
+  .object({
+    version: productVersionSchema,
+  })
+  .strict();
+
+export type SubmitVendorProductInput = z.infer<
+  typeof submitVendorProductSchema
+>;

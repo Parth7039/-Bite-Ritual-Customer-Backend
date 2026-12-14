@@ -21,6 +21,10 @@ import {
   generateProductSlug,
 } from "../utils/productSlug";
 
+import {
+  evaluateProductReadiness,
+} from "../utils/productReadiness";
+
 // Product fields visible to the owning vendor.
 const vendorProductFields =
   "_id ownershipType vendor name slug sku " +
@@ -861,6 +865,20 @@ const canReturnToDraft =
     const imageAssets =
       product.imageAssets ?? [];
 
+    // Evaluate product content readiness.
+    const readiness =
+      evaluateProductReadiness(product);
+
+    // Determine whether the product can enter
+    // the administrative review process.
+    const canSubmitForReview =
+      canSell &&
+      !isArchived &&
+      !isRestricted &&
+      !isPublished &&
+      isEditableStatus &&
+      readiness.isReady;
+
     // Calculate product inventory status.
     const inventoryStatus =
       product.stock === 0
@@ -899,25 +917,29 @@ const canReturnToDraft =
           Math.max(0, 5 - images.length),
       },
 
+      readiness,
+
       permissions: {
-  canSell,
+        canSell,
 
-  canEditProduct,
+        canEditProduct,
 
-  canUpdateStock,
+        canUpdateStock,
 
-  canArchiveProduct,
+        canArchiveProduct,
 
-  canReturnToDraft,
+        canReturnToDraft,
 
-  canManageImages,
+        canManageImages,
 
-  canUploadImage:
-    canManageImages && images.length < 5,
+        canUploadImage:
+          canManageImages && images.length < 5,
 
-  canRemoveImage:
-    canManageImages && imageAssets.length > 0,
-},
+        canRemoveImage:
+          canManageImages && imageAssets.length > 0,
+
+        canSubmitForReview,
+      },
 
       lifecycle: {
         isEditableStatus,
