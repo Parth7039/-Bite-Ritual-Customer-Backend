@@ -27,13 +27,13 @@ app.use(helmet());
 // Allowed frontend origins
 const allowedOrigins = [
   process.env.CLIENT_URL ||
-    "http://localhost:3000",
+    "https://www.biteritual.cv",
 
   process.env.VENDOR_CLIENT_URL ||
-    "http://localhost:3001",
+    "https://biteritualvendor.vercel.app",
 
   process.env.ADMIN_CLIENT_URL ||
-    "http://localhost:3002",
+    "https://biteritualadmin.vercel.app",
 ];
 
 // CORS configuration
