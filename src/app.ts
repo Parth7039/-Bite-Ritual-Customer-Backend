@@ -3,6 +3,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import mongoose from "mongoose";
 
 import accountRoutes from "./routes/account.routes";
 import authRoutes from "./routes/auth.routes";
@@ -16,6 +17,9 @@ import vendorProductRoutes from "./routes/vendorProduct.routes";
 import adminProductRoutes from "./routes/adminProduct.routes";
 
 const app = express();
+if (process.env.NODE_ENV === "production") {
+  app.set("trust proxy", 1);
+}
 
 // Security headers
 app.use(helmet());
@@ -61,10 +65,22 @@ app.use(cookieParser());
 
 // Health check
 app.get("/api/health", (_req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "Oral Care API is running",
-  });
+  const databaseConnected =
+    mongoose.connection.readyState === 1;
+
+  return res
+    .status(databaseConnected ? 200 : 503)
+    .json({
+      success: databaseConnected,
+
+      message: databaseConnected
+        ? " Bite Ritual API is running"
+        : "Database connection unavailable",
+
+      database: databaseConnected
+        ? "connected"
+        : "disconnected",
+    });
 });
 
 // Authentication rate limiter
