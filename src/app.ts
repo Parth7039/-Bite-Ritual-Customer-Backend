@@ -26,15 +26,34 @@ app.use(helmet());
 
 // Allowed frontend origins
 const allowedOrigins = [
-  process.env.CLIENT_URL ||
-    "https://www.biteritual.cv",
+  // Local development
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "http://localhost:3002",
 
-  process.env.VENDOR_CLIENT_URL ||
-    "https://biteritualvendor.vercel.app",
+  // Live customer website
+  "https://www.biteritual.cv",
+  "https://biteritual.cv",
 
-  process.env.ADMIN_CLIENT_URL ||
-    "https://biteritualadmin.vercel.app",
-];
+  // Live vendor website
+  "https://biteritualvendor.vercel.app",
+
+  // Live admin website
+  "https://biteritualadmin.vercel.app",
+
+  // Environment variables
+  process.env.CLIENT_URL,
+  process.env.VENDOR_CLIENT_URL,
+  process.env.ADMIN_CLIENT_URL,
+]
+  .filter(
+    (origin): origin is string =>
+      typeof origin === "string" &&
+      origin.trim().length > 0
+  )
+  .map((origin) =>
+    origin.trim().replace(/\/+$/, "")
+  );
 
 // CORS configuration
 app.use(
