@@ -303,3 +303,33 @@ export const submitVendorProductSchema = z
 export type SubmitVendorProductInput = z.infer<
   typeof submitVendorProductSchema
 >;
+
+// =========================================
+// Publish vendor product
+// =========================================
+
+export const publishVendorProductSchema = z
+  .object({
+    version: productVersionSchema,
+  })
+  .strict();
+
+// =========================================
+// Unpublish vendor product
+// =========================================
+
+export const unpublishVendorProductSchema = z
+  .object({
+    version: productVersionSchema,
+  })
+  .strict();
+
+// =========================================
+// Publication payload types
+// =========================================
+
+export type PublishVendorProductInput =
+  z.infer<typeof publishVendorProductSchema>;
+
+export type UnpublishVendorProductInput =
+  z.infer<typeof unpublishVendorProductSchema>;

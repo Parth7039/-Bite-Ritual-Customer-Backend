@@ -4,6 +4,9 @@ import Product from "../models/Product";
 import type { QueryFilter } from "mongoose";
 
 import type { IProduct } from "../models/Product";
+import {
+  evaluateProductPublication,
+} from "../utils/productPublication";
 
 import type {
   VendorRequest,
@@ -869,6 +872,16 @@ const canReturnToDraft =
     const readiness =
       evaluateProductReadiness(product);
 
+      // =========================================
+      // Evaluate publication permissions
+      // =========================================
+
+      const publication =
+        evaluateProductPublication(
+          product,
+          canSell
+        );
+
     // Determine whether the product can enter
     // the administrative review process.
     const canSubmitForReview =
@@ -878,6 +891,12 @@ const canReturnToDraft =
       !isPublished &&
       isEditableStatus &&
       readiness.isReady;
+
+      const canPublish =
+        publication.canPublish;
+
+      const canUnpublish =
+        publication.canUnpublish;
 
     // Calculate product inventory status.
     const inventoryStatus =
@@ -919,6 +938,8 @@ const canReturnToDraft =
 
       readiness,
 
+      publication,
+
       permissions: {
         canSell,
 
@@ -939,6 +960,10 @@ const canReturnToDraft =
           canManageImages && imageAssets.length > 0,
 
         canSubmitForReview,
+
+        canPublish,
+
+        canUnpublish,
       },
 
       lifecycle: {
