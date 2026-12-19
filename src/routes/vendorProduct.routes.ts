@@ -35,6 +35,12 @@ import {
   submitVendorProduct,
 } from "../controllers/vendorProductReview.controller";
 
+import {
+  publishVendorProduct,
+  unpublishVendorProduct,
+} from "../controllers/vendorProductPublication.controller";
+
+
 const router = Router();
 
 // All endpoints require authenticated vendor access.
@@ -75,6 +81,21 @@ router.patch(
   "/:productId/stock",
   requireVendorSellingEligibility,
   updateVendorProductStock
+);
+
+// Publish an approved vendor product.
+
+router.patch(
+  "/:productId/publish",
+  requireVendorSellingEligibility,
+  publishVendorProduct
+);
+
+// Unpublish a published vendor product.
+
+router.patch(
+  "/:productId/unpublish",
+  unpublishVendorProduct
 );
 
 // Upload product image.

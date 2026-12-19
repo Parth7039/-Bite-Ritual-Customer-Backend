@@ -419,6 +419,32 @@ export const updateVendorProduct = async (
         data.returnToDraft === true
       );
 
+      // Approved products must maintain a valid
+// positive selling price unless returned to draft.
+if (
+  product.approvalStatus === "approved" &&
+  !returnToDraft &&
+  (
+    !Number.isFinite(finalPrice) ||
+    finalPrice <= 0
+  )
+) {
+  return res.status(400).json({
+    success: false,
+
+    code: "INVALID_APPROVED_PRODUCT_PRICE",
+
+    message:
+      "Approved products must have a selling price greater than zero.",
+
+    errors: {
+      price: [
+        "Selling price must be greater than zero.",
+      ],
+    },
+  });
+}
+
     if (returnToDraft) {
       setFields.approvalStatus = "draft";
 
