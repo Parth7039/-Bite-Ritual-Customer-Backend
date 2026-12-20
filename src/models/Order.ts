@@ -1,5 +1,10 @@
 
-import mongoose, { Document, Schema, Types } from "mongoose";
+import mongoose, {
+  Document,
+  Schema,
+  Types,
+  Model,
+} from "mongoose";
 
 export type OrderStatus =
   | "placed"
@@ -23,9 +28,21 @@ export type PaymentStatus =
 
 interface IOrderItem {
   productId: string;
+
+  // Product ownership at the time of purchase.
+  ownershipType?: "platform" | "vendor";
+
+  // Vendor responsible for this order item.
+  vendor?: Types.ObjectId | null;
+
+  // Commission percentage at the time of purchase.
+  commissionRate?: number | null;
+
+  // Product information snapshot.
   name: string;
   slug: string;
   image?: string;
+
   quantity: number;
   unitPrice: number;
   totalPrice: number;
@@ -70,13 +87,71 @@ export interface IOrder extends Document {
 
 const orderItemSchema = new Schema<IOrderItem>(
   {
-    productId: { type: String, required: true },
-    name: { type: String, required: true },
-    slug: { type: String, required: true },
+    productId: {
+      type: String,
+      required: true,
+    },
+
+    ownershipType: {
+      type: String,
+      enum: ["platform", "vendor"],
+    },
+
+    vendor: {
+      type: Schema.Types.ObjectId,
+      ref: "Vendor",
+    },
+
+    commissionRate: {
+      type: Number,
+      min: 0,
+      max: 100,
+
+      validate: {
+        validator: (value: number | null) => {
+          if (value === null) return true;
+
+          return (
+            Number.isFinite(value) &&
+            Math.abs(
+              value * 100 - Math.round(value * 100)
+            ) < 1e-8
+          );
+        },
+
+        message: "Invalid commission rate.",
+      },
+    },
+
+    name: {
+      type: String,
+      required: true,
+    },
+
+    slug: {
+      type: String,
+      required: true,
+    },
+
     image: String,
-    quantity: { type: Number, required: true, min: 1 },
-    unitPrice: { type: Number, required: true, min: 0 },
-    totalPrice: { type: Number, required: true, min: 0 },
+
+    quantity: {
+      type: Number,
+      required: true,
+      min: 1,
+    },
+
+    unitPrice: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    totalPrice: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
   },
   { _id: false }
 );
@@ -178,8 +253,13 @@ const orderSchema = new Schema<IOrder>(
 
 orderSchema.index({ user: 1, createdAt: -1 });
 
+orderSchema.index({
+  "items.vendor": 1,
+  createdAt: -1,
+});
+
 const Order =
-  mongoose.models.Order ||
+  (mongoose.models.Order as Model<IOrder> | undefined) ||
   mongoose.model<IOrder>("Order", orderSchema);
 
 export default Order;
