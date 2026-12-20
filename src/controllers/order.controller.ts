@@ -137,6 +137,8 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
     // 2. Validate and combine duplicate product entries
     const quantities = new Map<string, number>();
 
+    const expectedPrices = new Map<string, number>();
+
     for (const item of items) {
       if (
         !item ||
@@ -153,6 +155,45 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
       }
 
       const productId = item.productId.toLowerCase();
+      if (item.expectedUnitPrice !== undefined) {
+        const price = item.expectedUnitPrice;
+
+        if (
+          typeof price !== "number" ||
+          !Number.isFinite(price) ||
+          price <= 0
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid expected product price.",
+          });
+        }
+
+        const scaledPrice = price * 100;
+        const pricePaise = Math.round(scaledPrice);
+
+        if (
+          !Number.isSafeInteger(pricePaise) ||
+          Math.abs(scaledPrice - pricePaise) >= 1e-8
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid product price precision.",
+          });
+        }
+
+        if (
+          expectedPrices.has(productId) &&
+          expectedPrices.get(productId) !== pricePaise
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: "Conflicting product prices in your cart.",
+          });
+        }
+
+        expectedPrices.set(productId, pricePaise);
+      }
       const newQuantity =
         (quantities.get(productId) || 0) + item.quantity;
 
@@ -304,16 +345,26 @@ for (const [productId, quantity] of quantities.entries()) {
     throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
   }
 
-  const totalPricePaise = unitPricePaise * quantity;
+  const expectedPricePaise =
+      expectedPrices.get(productId);
 
-  if (
-    !Number.isSafeInteger(totalPricePaise) ||
-    !Number.isSafeInteger(
-      subtotalPaise + totalPricePaise
-    )
-  ) {
-    throw new Error("ORDER_TOTAL_INVALID");
-  }
+    if (
+      expectedPricePaise !== undefined &&
+      expectedPricePaise !== unitPricePaise
+    ) {
+      throw new Error("PRODUCT_PRICE_CHANGED");
+    }
+
+      const totalPricePaise = unitPricePaise * quantity;
+
+      if (
+        !Number.isSafeInteger(totalPricePaise) ||
+        !Number.isSafeInteger(
+          subtotalPaise + totalPricePaise
+        )
+      ) {
+        throw new Error("ORDER_TOTAL_INVALID");
+      }
 
   subtotalPaise += totalPricePaise;
 
@@ -423,6 +474,15 @@ if (!createdOrder) {
     success: false,
     message:
       "The order total is invalid. Please update your cart.",
+  });
+}
+
+   if (error.message === "PRODUCT_PRICE_CHANGED") {
+  return res.status(409).json({
+    success: false,
+    code: "PRODUCT_PRICE_CHANGED",
+    message:
+      "One or more product prices have changed. Please review the updated order total before placing your order again.",
   });
 }
 
