@@ -6,6 +6,10 @@ import {
 } from "../middleware/auth.middleware";
 
 import {
+  updateVendorOrderStatus,
+} from "../controllers/vendorOrderStatus.controller";
+
+import {
   requireVendorProfile,
 } from "../middleware/vendor.middleware";
 
@@ -38,6 +42,13 @@ router.get(
   "/:fulfillmentId",
 
   getVendorOrderById
+);
+
+// Update an owned fulfillment's status.
+
+router.patch(
+  "/:fulfillmentId/status",
+  updateVendorOrderStatus
 );
 
 export default router;

@@ -290,6 +290,7 @@ export const getVendorOrderById = async (
     const fulfillment =
       await OrderFulfillment.findOne({
         _id: fulfillmentId,
+        
 
         ownershipType: "vendor",
 
@@ -456,6 +457,8 @@ export const getVendorOrderById = async (
 
       order: {
         id: String(fulfillment._id),
+
+        version: fulfillment.__v,
 
         fulfillmentNumber:
           fulfillment.fulfillmentNumber,
