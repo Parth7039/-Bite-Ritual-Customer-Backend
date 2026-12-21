@@ -66,6 +66,12 @@ interface ITrackingEvent {
 }
 
 export interface IOrder extends Document {
+  _id: Types.ObjectId;
+
+  // New orders use independent seller fulfillments.
+  // Historical orders may not have this field.
+  fulfillmentVersion?: 1;
+
   orderNumber: string;
   user: Types.ObjectId;
   items: IOrderItem[];
@@ -181,6 +187,13 @@ const trackingEventSchema = new Schema<ITrackingEvent>(
 
 const orderSchema = new Schema<IOrder>(
   {
+
+    fulfillmentVersion: {
+      type: Number,
+      enum: [1],
+      immutable: true,
+    },
+    
     orderNumber: {
       type: String,
       required: true,

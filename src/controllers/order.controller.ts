@@ -13,6 +13,12 @@ import {
   isValidCommissionRate,
 } from "../utils/vendorEligibility";
 
+import OrderFulfillment from "../models/OrderFulfillment";
+
+import {
+  createOrderFulfillments,
+} from "../utils/orderFulfillment";
+
 const customerOrderFields =
   "-__v -items.vendor -items.commissionRate";
 
@@ -213,6 +219,10 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
       process.env.VENDOR_CHECKOUT_ENABLED === "true" &&
       process.env.PUBLIC_VENDOR_CATALOGUE_ENABLED === "true";
 
+      // Initialize the fulfillment collection and indexes
+      // before entering the checkout transaction.
+      await OrderFulfillment.init();
+
     // 3. Create order and update inventory atomically
     await session.withTransaction(async () => {
       const user = await User.findById(req.userId)
@@ -407,7 +417,11 @@ const subtotal = subtotalPaise / 100;
         [
           {
             orderNumber,
+
+            fulfillmentVersion: 1,
+
             user: req.userId,
+
             items: orderItems,
             shippingAddress: {
               fullName: selectedAddress.fullName,
@@ -438,7 +452,27 @@ const subtotal = subtotalPaise / 100;
         { session }
       );
 
-      createdOrder = await Order.findById(order[0]._id)
+      const parentOrder = order[0];
+
+if (!parentOrder) {
+  throw new Error("ORDER_CREATION_FAILED");
+}
+
+// Create separate seller fulfillment records.
+await createOrderFulfillments(
+  parentOrder._id,
+
+  parentOrder.orderNumber,
+
+  orderItems,
+
+  session
+);
+
+// Retrieve the customer-facing order.
+createdOrder = await Order.findById(
+  parentOrder._id
+)
   .select(customerOrderFields)
   .session(session);
 
@@ -551,6 +585,109 @@ export const cancelOrder = async (req: AuthRequest, res: Response) => {
         throw new Error("PAYMENT_REQUIRES_SEPARATE_HANDLING");
       }
 
+      // Retrieve associated seller fulfillments.
+const fulfillments = await OrderFulfillment.find({
+  order: order._id,
+}).session(session);
+
+// Check fulfillment-enabled orders independently.
+if (
+  order.fulfillmentVersion === 1 ||
+  fulfillments.length > 0
+) {
+  if (fulfillments.length === 0) {
+    throw new Error(
+      "ORDER_FULFILLMENT_INCONSISTENT"
+    );
+  }
+
+  // Verify complete order item allocation.
+  const expectedIds = new Set(
+    order.items.map((item) => item.productId)
+  );
+
+  const allocatedIds = fulfillments.flatMap(
+    (fulfillment) => fulfillment.productIds
+  );
+
+  const uniqueAllocatedIds =
+    new Set(allocatedIds);
+
+  if (
+    allocatedIds.length !== order.items.length ||
+    uniqueAllocatedIds.size !== expectedIds.size ||
+    allocatedIds.some(
+      (id) => !expectedIds.has(id)
+    )
+  ) {
+    throw new Error(
+      "ORDER_FULFILLMENT_INCONSISTENT"
+    );
+  }
+
+  // Full order cancellation is allowed only
+  // if every fulfillment is still cancellable.
+  const canCancelAllFulfillments =
+    fulfillments.every((fulfillment) =>
+      ["placed", "processing"].includes(
+        fulfillment.status
+      )
+    );
+
+  if (!canCancelAllFulfillments) {
+    throw new Error(
+      "ORDER_CANNOT_BE_CANCELLED"
+    );
+  }
+
+  const cancelledAt = new Date();
+
+  const result =
+    await OrderFulfillment.updateMany(
+      {
+        order: order._id,
+
+        status: {
+          $in: ["placed", "processing"],
+        },
+      },
+      {
+        $set: {
+          status: "cancelled",
+
+          cancelledAt,
+
+          cancellationReason:
+            "Cancelled by customer",
+        },
+
+        $push: {
+          trackingHistory: {
+            status: "cancelled",
+
+            description:
+              "Fulfillment cancelled by customer.",
+
+            timestamp: cancelledAt,
+          },
+        },
+      },
+      {
+        session,
+
+        runValidators: true,
+      }
+    );
+
+  if (
+    result.matchedCount !== fulfillments.length
+  ) {
+    throw new Error(
+      "ORDER_ALREADY_UPDATED"
+    );
+  }
+}
+
       // 4. Update status conditionally to prevent duplicate cancellation.
       const updatedOrder = await Order.findOneAndUpdate(
         {
@@ -583,16 +720,28 @@ export const cancelOrder = async (req: AuthRequest, res: Response) => {
 
       // 5. Restore stock for every item in the cancelled order.
       for (const item of order.items) {
-        await Product.updateOne(
-          { _id: item.productId },
-          {
-            $inc: {
-              stock: item.quantity,
-              __v: 1,
+        const inventoryResult =
+          await Product.updateOne(
+            {
+              _id: item.productId,
             },
-          },
-          { session }
-        );
+            {
+              $inc: {
+                stock: item.quantity,
+
+                __v: 1,
+              },
+            },
+            {
+              session,
+            }
+          );
+
+        if (inventoryResult.matchedCount !== 1) {
+          throw new Error(
+            "ORDER_INVENTORY_RESTORE_FAILED"
+          );
+        }
       }
 
       cancelledOrder = updatedOrder;
@@ -631,6 +780,21 @@ export const cancelOrder = async (req: AuthRequest, res: Response) => {
       return res.status(409).json({
         success: false,
         message: "This order has already been updated. Please refresh.",
+      });
+    }
+
+    if (
+      error.message ===
+        "ORDER_FULFILLMENT_INCONSISTENT" ||
+      error.message ===
+        "ORDER_INVENTORY_RESTORE_FAILED"
+    ) {
+      return res.status(409).json({
+        success: false,
+
+        message:
+          "This order requires administrative assistance " +
+          "before it can be cancelled.",
       });
     }
 
