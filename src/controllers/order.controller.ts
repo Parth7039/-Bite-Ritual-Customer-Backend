@@ -24,88 +24,185 @@ import {
   createOrderFulfillments,
 } from "../utils/orderFulfillment";
 
+import {
+  getCustomerOrderViews,
+} from "../utils/customerOrderTracking";
+
 const customerOrderFields =
   "-__v -items.vendor -items.commissionRate";
 
 // GET /api/orders
 // Retrieve all orders belonging to the logged-in customer.
-export const getMyOrders = async (req: AuthRequest, res: Response) => {
+// GET /api/orders
+// Retrieve customer-facing order information.
+
+export const getMyOrders = async (
+  req: AuthRequest,
+
+  res: Response
+) => {
   if (!req.userId) {
-    return res.status(401).json({ success: false, message: "Authentication required." });
+    return res.status(401).json({
+      success: false,
+
+      message: "Authentication required.",
+    });
   }
+
   if (req.role !== "customer") {
-    return res.status(403).json({ success: false, message: "Customer access required." });
+    return res.status(403).json({
+      success: false,
+
+      message: "Customer access required.",
+    });
   }
 
   try {
+    // Retrieve only the authenticated
+    // customer's own orders.
+
     const orders = await Order.find({
       user: req.userId,
     })
-      .select(customerOrderFields)
-      .sort({ createdAt: -1 })
+      .sort({
+        createdAt: -1,
+      })
       .lean();
+
+    // Include independent seller shipments.
+
+    const customerOrders =
+      await getCustomerOrderViews(
+        orders
+      );
+
+    res.setHeader(
+      "Cache-Control",
+      "no-store"
+    );
 
     return res.status(200).json({
       success: true,
-      count: orders.length,
-      orders,
+
+      count: customerOrders.length,
+
+      orders: customerOrders,
     });
+
   } catch (error) {
-    console.error("Get orders error:", error);
+    console.error(
+      "Get orders error:",
+      error
+    );
 
     return res.status(500).json({
       success: false,
-      message: "Unable to retrieve your orders.",
+
+      message:
+        "Unable to retrieve your orders.",
     });
   }
 };
 
 // GET /api/orders/:orderId
 // Retrieve one order belonging to the logged-in customer.
-export const getOrderById = async (req: AuthRequest, res: Response) => {
+// GET /api/orders/:orderId
+// Retrieve an owned customer order
+// and all associated seller shipments.
+
+export const getOrderById = async (
+  req: AuthRequest,
+
+  res: Response
+) => {
   if (!req.userId) {
-    return res.status(401).json({ success: false, message: "Authentication required." });
+    return res.status(401).json({
+      success: false,
+
+      message: "Authentication required.",
+    });
   }
+
   if (req.role !== "customer") {
-    return res.status(403).json({ success: false, message: "Customer access required." });
+    return res.status(403).json({
+      success: false,
+
+      message: "Customer access required.",
+    });
   }
 
   try {
-    const orderId = String(req.params.orderId);
+    const orderId =
+      req.params.orderId;
 
-    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+    if (
+      typeof orderId !== "string" ||
+      !mongoose.Types.ObjectId.isValid(
+        orderId
+      )
+    ) {
       return res.status(400).json({
         success: false,
+
         message: "Invalid order ID.",
       });
     }
 
     const order = await Order.findOne({
       _id: orderId,
+
       user: req.userId,
-    }).select(customerOrderFields);
+    }).lean();
 
     if (!order) {
       return res.status(404).json({
         success: false,
+
         message: "Order not found.",
       });
     }
 
+    // Retrieve customer-facing fulfillment data.
+
+    const customerOrders =
+      await getCustomerOrderViews([
+        order,
+      ]);
+
+    const customerOrder =
+      customerOrders[0];
+
+    if (!customerOrder) {
+      throw new Error(
+        "CUSTOMER_ORDER_SERIALIZATION_FAILED"
+      );
+    }
+
+    res.setHeader(
+      "Cache-Control",
+      "no-store"
+    );
+
     return res.status(200).json({
       success: true,
-      order,
+
+      order: customerOrder,
     });
+
   } catch (error) {
-    console.error("Get order details error:", error);
+    console.error(
+      "Get order details error:",
+      error
+    );
 
     return res.status(500).json({
       success: false,
-      message: "Unable to retrieve order details.",
+
+      message:
+        "Unable to retrieve order details.",
     });
   }
 };
-
 
 
 // POST /api/orders
