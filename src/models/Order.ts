@@ -80,7 +80,14 @@ export interface IOrder extends Document {
   shippingCost: number;
   discount: number;
   totalAmount: number;
-  paymentMethod: string;
+
+// Merchandise value of cancelled fulfillments.
+cancelledSubtotal?: number;
+
+// Remaining order value after cancellations.
+remainingAmount?: number;
+
+paymentMethod: string;
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
   trackingNumber?: string;
@@ -222,6 +229,15 @@ const orderSchema = new Schema<IOrder>(
     shippingCost: { type: Number, default: 0, min: 0 },
     discount: { type: Number, default: 0, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
+    cancelledSubtotal: {
+      type: Number,
+      min: 0,
+    },
+
+    remainingAmount: {
+      type: Number,
+      min: 0,
+    },
 
     paymentMethod: {
       type: String,

@@ -13,6 +13,11 @@ import {
   isValidCommissionRate,
 } from "../utils/vendorEligibility";
 
+import {
+  cancelOrderAllocation,
+  OrderCancellationError,
+} from "../utils/orderCancellation";
+
 import OrderFulfillment from "../models/OrderFulfillment";
 
 import {
@@ -437,6 +442,10 @@ const subtotal = subtotalPaise / 100;
             shippingCost,
             discount,
             totalAmount,
+
+            cancelledSubtotal: 0,
+            remainingAmount: totalAmount,
+
             paymentMethod: "cod",
             paymentStatus: "cod_pending",
             orderStatus: "placed",
@@ -539,269 +548,121 @@ if (!createdOrder) {
 
 // PATCH /api/orders/:orderId/cancel
 // Cancel an eligible order and restore its inventory.
-export const cancelOrder = async (req: AuthRequest, res: Response) => {
+// PATCH /api/orders/:orderId/cancel
+
+export const cancelOrder = async (
+  req: AuthRequest,
+  res: Response
+) => {
   if (!req.userId) {
-    return res.status(401).json({ success: false, message: "Authentication required." });
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required.",
+    });
   }
+
   if (req.role !== "customer") {
-    return res.status(403).json({ success: false, message: "Customer access required." });
+    return res.status(403).json({
+      success: false,
+      message: "Customer access required.",
+    });
   }
 
-  const orderId = String(req.params.orderId);
+  const orderId = String(
+    req.params.orderId
+  );
 
-  if (!mongoose.Types.ObjectId.isValid(orderId)) {
+  if (
+    !mongoose.Types.ObjectId.isValid(
+      orderId
+    )
+  ) {
     return res.status(400).json({
       success: false,
+
       message: "Invalid order ID.",
     });
   }
 
-  const session = await mongoose.startSession();
+  const session =
+    await mongoose.startSession();
 
   try {
-    let cancelledOrder: any = null;
+    const cancelledOrder =
+      await session.withTransaction(
+        async () => {
+          const order = await Order.findOne({
+            _id: orderId,
 
-    await session.withTransaction(async () => {
-      // 1. Find the order belonging to the logged-in customer.
-      const order = await Order.findOne({
-        _id: orderId,
-        user: req.userId,
-      }).session(session);
+            user: req.userId,
+          }).session(session);
 
-      if (!order) {
-        throw new Error("ORDER_NOT_FOUND");
-      }
+          if (!order) {
+            throw new OrderCancellationError(
+              404,
+              "ORDER_NOT_FOUND",
+              "Order not found."
+            );
+          }
 
-      // 2. Only allow cancellation before packing.
-      if (!["placed", "processing"].includes(order.orderStatus)) {
-        throw new Error("ORDER_CANNOT_BE_CANCELLED");
-      }
+          // Cancel only remaining eligible items.
 
-      // 3. Paid or refunded orders require separate payment handling.
-      if (
-        order.paymentStatus === "paid" ||
-        order.paymentStatus === "refunded"
-      ) {
-        throw new Error("PAYMENT_REQUIRES_SEPARATE_HANDLING");
-      }
-
-      // Retrieve associated seller fulfillments.
-const fulfillments = await OrderFulfillment.find({
-  order: order._id,
-}).session(session);
-
-// Check fulfillment-enabled orders independently.
-if (
-  order.fulfillmentVersion === 1 ||
-  fulfillments.length > 0
-) {
-  if (fulfillments.length === 0) {
-    throw new Error(
-      "ORDER_FULFILLMENT_INCONSISTENT"
-    );
-  }
-
-  // Verify complete order item allocation.
-  const expectedIds = new Set(
-    order.items.map((item) => item.productId)
-  );
-
-  const allocatedIds = fulfillments.flatMap(
-    (fulfillment) => fulfillment.productIds
-  );
-
-  const uniqueAllocatedIds =
-    new Set(allocatedIds);
-
-  if (
-    allocatedIds.length !== order.items.length ||
-    uniqueAllocatedIds.size !== expectedIds.size ||
-    allocatedIds.some(
-      (id) => !expectedIds.has(id)
-    )
-  ) {
-    throw new Error(
-      "ORDER_FULFILLMENT_INCONSISTENT"
-    );
-  }
-
-  // Full order cancellation is allowed only
-  // if every fulfillment is still cancellable.
-  const canCancelAllFulfillments =
-    fulfillments.every((fulfillment) =>
-      ["placed", "processing"].includes(
-        fulfillment.status
-      )
-    );
-
-  if (!canCancelAllFulfillments) {
-    throw new Error(
-      "ORDER_CANNOT_BE_CANCELLED"
-    );
-  }
-
-  const cancelledAt = new Date();
-
-  const result =
-    await OrderFulfillment.updateMany(
-      {
-        order: order._id,
-
-        status: {
-          $in: ["placed", "processing"],
-        },
-      },
-      {
-        $set: {
-          status: "cancelled",
-
-          cancelledAt,
-
-          cancellationReason:
-            "Cancelled by customer",
-        },
-
-        $push: {
-          trackingHistory: {
-            status: "cancelled",
-
-            description:
-              "Fulfillment cancelled by customer.",
-
-            timestamp: cancelledAt,
-          },
-        },
-      },
-      {
-        session,
-
-        runValidators: true,
-      }
-    );
-
-  if (
-    result.matchedCount !== fulfillments.length
-  ) {
-    throw new Error(
-      "ORDER_ALREADY_UPDATED"
-    );
-  }
-}
-
-      // 4. Update status conditionally to prevent duplicate cancellation.
-      const updatedOrder = await Order.findOneAndUpdate(
-        {
-          _id: orderId,
-          user: req.userId,
-          orderStatus: order.orderStatus,
-          paymentStatus: { $nin: ["paid", "refunded"] },
-        },
-        {
-          $set: {
-            orderStatus: "cancelled",
-          },
-          $push: {
-            trackingHistory: {
-              status: "cancelled",
-              description: "Your order has been cancelled successfully.",
-              timestamp: new Date(),
-            },
-          },
-        },
-        {
-          new: true,
-          session,
-        }
-        ).select(customerOrderFields);
-
-      if (!updatedOrder) {
-        throw new Error("ORDER_ALREADY_UPDATED");
-      }
-
-      // 5. Restore stock for every item in the cancelled order.
-      for (const item of order.items) {
-        const inventoryResult =
-          await Product.updateOne(
-            {
-              _id: item.productId,
-            },
-            {
-              $inc: {
-                stock: item.quantity,
-
-                __v: 1,
-              },
-            },
-            {
-              session,
-            }
+          await cancelOrderAllocation(
+            order,
+            session
           );
 
-        if (inventoryResult.matchedCount !== 1) {
-          throw new Error(
-            "ORDER_INVENTORY_RESTORE_FAILED"
-          );
-        }
-      }
+          // Retrieve updated customer-facing order.
 
-      cancelledOrder = updatedOrder;
-    });
+          const updatedOrder =
+            await Order.findById(order._id)
+              .select(customerOrderFields)
+              .session(session);
+
+          if (!updatedOrder) {
+            throw new Error(
+              "ORDER_UPDATE_FAILED"
+            );
+          }
+
+          return updatedOrder;
+        }
+      );
 
     return res.status(200).json({
       success: true,
-      message: "Your order has been cancelled successfully.",
+
+      message:
+        "Your order has been cancelled successfully.",
+
       order: cancelledOrder,
     });
-  } catch (error: any) {
-    console.error("Cancel order error:", error);
 
-    if (error.message === "ORDER_NOT_FOUND") {
-      return res.status(404).json({
-        success: false,
-        message: "Order not found.",
-      });
-    }
-
-    if (error.message === "ORDER_CANNOT_BE_CANCELLED") {
-      return res.status(400).json({
-        success: false,
-        message: "This order can no longer be cancelled.",
-      });
-    }
-
-    if (error.message === "PAYMENT_REQUIRES_SEPARATE_HANDLING") {
-      return res.status(400).json({
-        success: false,
-        message: "This paid order requires separate refund handling.",
-      });
-    }
-
-    if (error.message === "ORDER_ALREADY_UPDATED") {
-      return res.status(409).json({
-        success: false,
-        message: "This order has already been updated. Please refresh.",
-      });
-    }
-
+  } catch (error: unknown) {
     if (
-      error.message ===
-        "ORDER_FULFILLMENT_INCONSISTENT" ||
-      error.message ===
-        "ORDER_INVENTORY_RESTORE_FAILED"
+      error instanceof OrderCancellationError
     ) {
-      return res.status(409).json({
+      return res.status(error.statusCode).json({
         success: false,
 
-        message:
-          "This order requires administrative assistance " +
-          "before it can be cancelled.",
+        code: error.code,
+
+        message: error.message,
       });
     }
+
+    console.error(
+      "Cancel order error:",
+      error
+    );
 
     return res.status(500).json({
       success: false,
-      message: "Unable to cancel your order. Please try again.",
+
+      message:
+        "Unable to cancel your order. Please try again.",
     });
+
   } finally {
     await session.endSession();
   }

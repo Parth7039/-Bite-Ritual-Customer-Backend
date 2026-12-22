@@ -16,6 +16,7 @@ import adminDashboardRoutes from "./routes/adminDashboard.routes";
 import vendorProductRoutes from "./routes/vendorProduct.routes";
 import adminProductRoutes from "./routes/adminProduct.routes";
 import vendorOrderRoutes from "./routes/vendorOrder.routes";
+import adminOrderRoutes from "./routes/adminOrder.routes";
 
 const app = express();
 if (process.env.NODE_ENV === "production") {
@@ -151,6 +152,13 @@ app.use(
 app.use(
   "/api/vendor/orders",
   vendorOrderRoutes
+);
+
+// Admin order management routes.
+
+app.use(
+  "/api/admin/orders",
+  adminOrderRoutes
 );
 
 export default app;

@@ -6,6 +6,10 @@ import {
 } from "../middleware/auth.middleware";
 
 import {
+  cancelVendorOrder,
+} from "../controllers/vendorOrderCancellation.controller";
+
+import {
   updateVendorOrderStatus,
 } from "../controllers/vendorOrderStatus.controller";
 
@@ -49,6 +53,13 @@ router.get(
 router.patch(
   "/:fulfillmentId/status",
   updateVendorOrderStatus
+);
+
+// Cancel an individual vendor fulfillment.
+
+router.patch(
+  "/:fulfillmentId/cancel",
+  cancelVendorOrder
 );
 
 export default router;

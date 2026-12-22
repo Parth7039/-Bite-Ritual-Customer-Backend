@@ -4,43 +4,172 @@ import { z } from "zod";
 import OrderFulfillment from "../models/OrderFulfillment";
 
 import type {
+  FulfillmentStatus,
+} from "../models/OrderFulfillment";
+
+import type {
   VendorRequest,
 } from "../middleware/vendor.middleware";
 
 const objectIdPattern = /^[a-fA-F0-9]{24}$/;
 
-// Only these two status updates are currently supported.
+// Document version validation.
 
-const updateOrderStatusSchema = z
-  .object({
-    status: z.enum([
-      "processing",
-      "packed",
-    ]),
+const versionSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER - 1);
 
-    version: z.number()
-      .int()
-      .nonnegative()
-      .max(Number.MAX_SAFE_INTEGER - 1),
-  })
-  .strict();
+// Validate external tracking URLs.
 
-// Define the required previous status.
+const trackingUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
 
-const previousStatus = {
-  processing: "placed",
-  packed: "processing",
-} as const;
+      return (
+        url.protocol === "https:" &&
+        Boolean(url.hostname) &&
+        !url.username &&
+        !url.password
+      );
+    } catch {
+      return false;
+    }
+  }, {
+    message: "Enter a valid HTTPS tracking URL.",
+  });
 
-// Generate server-controlled tracking descriptions.
+// Regular status update request.
 
-const statusDescriptions = {
+const standardStatusSchema = z.object({
+  status: z.enum([
+    "processing",
+    "packed",
+    "out_for_delivery",
+    "delivered",
+    "delivery_failed",
+  ]),
+
+  version: versionSchema,
+}).strict();
+
+// Shipment request.
+// Courier and tracking number are mandatory.
+
+const shipmentStatusSchema = z.object({
+  status: z.literal("shipped"),
+
+  version: versionSchema,
+
+  courierName: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80),
+
+  trackingNumber: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100),
+
+  trackingUrl: trackingUrlSchema.optional(),
+}).strict();
+
+const updateOrderStatusSchema = z.union([
+  standardStatusSchema,
+  shipmentStatusSchema,
+]);
+
+type StatusUpdate = z.infer<
+  typeof updateOrderStatusSchema
+>;
+
+type UpdatedStatus = StatusUpdate["status"];
+
+// Allowed previous statuses.
+
+const previousStatuses: Record<
+  UpdatedStatus,
+  FulfillmentStatus[]
+> = {
+  processing: ["placed"],
+
+  packed: ["processing"],
+
+  shipped: ["packed"],
+
+  out_for_delivery: [
+    "shipped",
+    "delivery_failed",
+  ],
+
+  delivered: [
+    "shipped",
+    "out_for_delivery",
+  ],
+
+  delivery_failed: [
+    "shipped",
+    "out_for_delivery",
+  ],
+};
+
+// Server-controlled tracking messages.
+
+const statusDescriptions: Record<
+  UpdatedStatus,
+  string
+> = {
   processing:
     "The vendor has started processing your order.",
 
   packed:
     "Your order has been packed and is ready for shipment.",
-} as const;
+
+  shipped:
+    "The vendor has marked your order as shipped.",
+
+  out_for_delivery:
+    "Your order has been reported as out for delivery.",
+
+  delivered:
+    "The vendor has reported your order as delivered.",
+
+  delivery_failed:
+    "The vendor has reported an unsuccessful delivery attempt.",
+};
+
+// Successful operation messages.
+
+const successMessages: Record<
+  UpdatedStatus,
+  string
+> = {
+  processing:
+    "Order processing started successfully.",
+
+  packed:
+    "Order marked as packed successfully.",
+
+  shipped:
+    "Shipment details saved and order marked as shipped.",
+
+  out_for_delivery:
+    "Order marked as out for delivery.",
+
+  delivered:
+    "Order marked as delivered.",
+
+  delivery_failed:
+    "Delivery failure recorded successfully.",
+};
 
 // PATCH /api/vendor/orders/:fulfillmentId/status
 
@@ -49,6 +178,8 @@ export const updateVendorOrderStatus = async (
   res: Response
 ) => {
   try {
+    // Verify authentication.
+
     if (!req.userId) {
       return res.status(401).json({
         success: false,
@@ -75,9 +206,10 @@ export const updateVendorOrderStatus = async (
       });
     }
 
-    const fulfillmentId = req.params.fulfillmentId;
+    const fulfillmentId =
+      req.params.fulfillmentId;
 
-    // Validate the fulfillment identifier.
+    // Validate order identifier.
 
     if (
       typeof fulfillmentId !== "string" ||
@@ -90,7 +222,7 @@ export const updateVendorOrderStatus = async (
       });
     }
 
-    // Validate the request body.
+    // Validate request data.
 
     const validation =
       updateOrderStatusSchema.safeParse(
@@ -103,19 +235,23 @@ export const updateVendorOrderStatus = async (
 
         code: "INVALID_STATUS_REQUEST",
 
-        message: "Invalid order status update.",
+        message:
+          "Invalid order status or shipment details.",
 
         errors:
           validation.error.flatten().fieldErrors,
       });
     }
 
-    const { status, version } =
-      validation.data;
+    const payload = validation.data;
+
+    const { status, version } = payload;
 
     const vendorId = context.vendorId;
 
-    // Restrict the operation to this vendor.
+    const now = new Date();
+
+    // Restrict access to the owning vendor.
 
     const ownershipFilter = {
       _id: fulfillmentId,
@@ -125,20 +261,46 @@ export const updateVendorOrderStatus = async (
       vendor: vendorId,
     };
 
-    const requiredStatus =
-      previousStatus[status];
+    // Generate shipment-specific fields.
 
-    const now = new Date();
+    const shipmentFields =
+      payload.status === "shipped"
+        ? {
+            courierName: payload.courierName,
 
-    // Atomically update the status, tracking history
-    // and document version.
+            trackingNumber:
+              payload.trackingNumber,
+
+            ...(payload.trackingUrl
+              ? {
+                  trackingUrl:
+                    payload.trackingUrl,
+                }
+              : {}),
+
+            shippedAt: now,
+          }
+        : {};
+
+    // Record delivery timestamp.
+
+    const deliveryFields =
+      status === "delivered"
+        ? {
+            deliveredAt: now,
+          }
+        : {};
+
+    // Atomically update fulfillment.
 
     const updatedOrder =
       await OrderFulfillment.findOneAndUpdate(
         {
           ...ownershipFilter,
 
-          status: requiredStatus,
+          status: {
+            $in: previousStatuses[status],
+          },
 
           __v: version,
         },
@@ -146,7 +308,20 @@ export const updateVendorOrderStatus = async (
         {
           $set: {
             status,
+
+            ...shipmentFields,
+
+            ...deliveryFields,
           },
+
+          ...(payload.status === "shipped" &&
+          !payload.trackingUrl
+            ? {
+                $unset: {
+                  trackingUrl: 1,
+                },
+              }
+            : {}),
 
           $push: {
             trackingHistory: {
@@ -166,13 +341,17 @@ export const updateVendorOrderStatus = async (
 
         {
           new: true,
+
           runValidators: true,
         }
       )
-        .select("_id status __v updatedAt")
+        .select(
+          "_id status __v updatedAt"
+        )
         .lean();
 
-    // No document matched the atomic update.
+    // Handle missing orders,
+    // invalid states and version conflicts.
 
     if (!updatedOrder) {
       const existingOrder =
@@ -216,10 +395,7 @@ export const updateVendorOrderStatus = async (
     return res.status(200).json({
       success: true,
 
-      message:
-        status === "processing"
-          ? "Order processing started successfully."
-          : "Order marked as packed successfully.",
+      message: successMessages[status],
 
       order: {
         id: String(updatedOrder._id),
