@@ -6,9 +6,17 @@ import {
 } from "../middleware/auth.middleware";
 
 import {
+  cancelAdminFulfillment,
+} from "../controllers/adminOrderCancellation.controller";
+
+import {
   getAdminOrders,
   getAdminOrderById,
 } from "../controllers/adminOrder.controller";
+
+import {
+  updateAdminOrderStatus,
+} from "../controllers/adminOrderStatus.controller";
 
 const router = Router();
 
@@ -42,6 +50,20 @@ router.get(
 router.get(
   "/:orderId",
   getAdminOrderById
+);
+
+// Update platform-owned fulfillment status.
+
+router.patch(
+  "/:orderId/fulfillments/:fulfillmentId/status",
+  updateAdminOrderStatus
+);
+
+// Cancel a platform-owned fulfillment.
+
+router.patch(
+  "/:orderId/fulfillments/:fulfillmentId/cancel",
+  cancelAdminFulfillment
 );
 
 export default router;

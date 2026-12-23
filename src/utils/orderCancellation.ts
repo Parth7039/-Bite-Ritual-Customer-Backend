@@ -264,6 +264,8 @@ const restoreInventory = async (
 // Vendor-specific cancellation request.
 
 export interface VendorCancellationSelection {
+  ownershipType?: "vendor";
+
   fulfillmentId: string;
 
   vendorId: string;
@@ -272,6 +274,20 @@ export interface VendorCancellationSelection {
 
   reason: string;
 }
+
+export interface PlatformCancellationSelection {
+  ownershipType: "platform";
+
+  fulfillmentId: string;
+
+  version: number;
+
+  reason: string;
+}
+
+export type FulfillmentCancellationSelection =
+  | VendorCancellationSelection
+  | PlatformCancellationSelection;
 
 // Shared cancellation operation.
 //
@@ -284,10 +300,8 @@ export interface VendorCancellationSelection {
 
 export const cancelOrderAllocation = async (
   order: IOrder,
-
   session: ClientSession,
-
-  selection?: VendorCancellationSelection
+  selection?: FulfillmentCancellationSelection
 ) => {
   if (!session.inTransaction()) {
     throw new Error(
@@ -391,17 +405,45 @@ export const cancelOrderAllocation = async (
 
     // Select one vendor fulfillment.
 
-    if (selection) {
-      const target = fulfillments.find(
-        (fulfillment) =>
-          String(fulfillment._id) ===
-            selection.fulfillmentId &&
+    // Select one authorized seller fulfillment.
 
-          fulfillment.ownershipType === "vendor" &&
+if (selection) {
+  const target = fulfillments.find(
+    (fulfillment) => {
+      if (
+        String(fulfillment._id) !==
+        selection.fulfillmentId
+      ) {
+        return false;
+      }
 
-          String(fulfillment.vendor) ===
-            selection.vendorId
+      // Administrator cancellation.
+
+      if (
+        selection.ownershipType === "platform"
+      ) {
+        return (
+          fulfillment.ownershipType ===
+            "platform" &&
+
+          fulfillment.vendor == null &&
+
+          fulfillment.sellerKey ===
+            "platform"
+        );
+      }
+
+      // Vendor cancellation.
+
+      return (
+        fulfillment.ownershipType ===
+          "vendor" &&
+
+        String(fulfillment.vendor) ===
+          selection.vendorId
       );
+    }
+  );
 
       if (!target) {
         throw new OrderCancellationError(
@@ -575,9 +617,11 @@ export const cancelOrderAllocation = async (
             trackingHistory: {
               status: "cancelled",
 
-              description: selection
-                ? "Fulfillment cancelled by vendor."
-                : "Fulfillment cancelled by customer.",
+              description: !selection
+                ? "Fulfillment cancelled by customer."
+                : selection.ownershipType === "platform"
+                  ? "Fulfillment cancelled by Bite Ritual."
+                  : "Fulfillment cancelled by vendor.",
 
               timestamp: now,
             },
