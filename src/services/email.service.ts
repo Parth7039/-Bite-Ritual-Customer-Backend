@@ -14,8 +14,16 @@ export const sendVendorInvitationEmail = async ({
   businessName,
   invitationUrl,
 }: VendorInvitationEmailParams) => {
+  console.log("Email configuration:", {
+  apiKeyConfigured: Boolean(
+    process.env.RESEND_API_KEY
+  ),
+  sender: process.env.EMAIL_FROM,
+  environment: process.env.NODE_ENV,
+});
   const resend = getResendClient();
   const from = getEmailSender();
+  console.log("Resend client initialized successfully");
 
   const { data, error } = await resend.emails.send({
     from,
