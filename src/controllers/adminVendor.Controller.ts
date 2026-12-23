@@ -680,60 +680,24 @@ export const resendVendorInvitation = async (
         invitationUrl: invitationUrl.toString(),
       });
     } catch (emailError) {
-  console.error(
-    "Vendor invitation resend failed:",
-    emailError
-  );
+      console.error(
+        "Vendor invitation resend failed:",
+        emailError
+      );
 
-  const errorMessage =
-    emailError instanceof Error
-      ? emailError.message
-      : "";
+      return res.status(502).json({
+        success: false,
+        message:
+          "Invitation was regenerated, but the email could not be sent. Please retry delivery.",
 
-  const errorCode =
-    errorMessage === "RESEND_API_KEY is missing"
-      ? "API_KEY_MISSING"
-      : errorMessage === "EMAIL_FROM is missing"
-        ? "SENDER_MISSING"
-        : errorMessage === "Unable to send vendor invitation email"
-          ? "RESEND_REQUEST_FAILED"
-          : "EMAIL_SERVICE_EXCEPTION";
+        vendorId: String(updatedVendor._id),
 
-  return res.status(502).json({
-    success: false,
+        invitationExpiresAt:
+          updatedVendor.invitationExpiresAt,
 
-    message:
-      "Invitation was regenerated, but the email could not be sent.",
-
-    vendorId: String(updatedVendor._id),
-
-    invitationExpiresAt:
-      updatedVendor.invitationExpiresAt,
-
-    emailSent: false,
-
-    diagnostic: {
-      version: "email-debug-v1",
-
-      errorCode,
-
-      apiKeyConfigured: Boolean(
-        process.env.RESEND_API_KEY?.trim()
-      ),
-
-      senderConfigured: Boolean(
-        process.env.EMAIL_FROM?.trim()
-      ),
-
-      senderMatchesExpected:
-        process.env.EMAIL_FROM?.trim() ===
-        "Bite Ritual <onboarding@biteritual.cv>",
-
-      renderRuntime:
-        process.env.RENDER === "true",
-    },
-  });
-}
+        emailSent: false,
+      });
+    }
 
     // Return successful resend response.
     return res.status(200).json({
