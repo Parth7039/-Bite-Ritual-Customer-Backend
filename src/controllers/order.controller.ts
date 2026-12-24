@@ -25,6 +25,11 @@ import {
 } from "../utils/orderFulfillment";
 
 import {
+  createVendorEarnings,
+  verifyVendorEarningStorage,
+} from "../utils/createVendorEarnings";
+
+import {
   getCustomerOrderViews,
 } from "../utils/customerOrderTracking";
 
@@ -325,6 +330,13 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
       // before entering the checkout transaction.
       await OrderFulfillment.init();
 
+      // Verify financial storage before accepting
+      // orders containing vendor products.
+
+      if (vendorCheckoutEnabled) {
+        await verifyVendorEarningStorage();
+      }
+
     // 3. Create order and update inventory atomically
     await session.withTransaction(async () => {
       const user = await User.findById(req.userId)
@@ -565,6 +577,7 @@ if (!parentOrder) {
 }
 
 // Create separate seller fulfillment records.
+// Create separate seller fulfillment records.
 await createOrderFulfillments(
   parentOrder._id,
 
@@ -574,6 +587,17 @@ await createOrderFulfillments(
 
   session
 );
+
+// Generate vendor earnings records.
+await createVendorEarnings(
+  parentOrder,
+  session
+);
+
+// Retrieve the customer-facing order.
+createdOrder = await Order.findById(
+  parentOrder._id
+)
 
 // Retrieve the customer-facing order.
 createdOrder = await Order.findById(
@@ -637,6 +661,19 @@ if (!createdOrder) {
       success: false,
       message: "Unable to place your order. Please try again.",
     });
+    if (
+      error.message ===
+      "VENDOR_EARNINGS_STORAGE_NOT_READY"
+    ) {
+      return res.status(503).json({
+        success: false,
+
+        code: "CHECKOUT_TEMPORARILY_UNAVAILABLE",
+
+        message:
+          "Checkout is temporarily unavailable. Please try again later.",
+      });
+    }
   } finally {
     await session.endSession();
   }

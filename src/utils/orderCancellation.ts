@@ -8,6 +8,15 @@ import OrderFulfillment, {
   type IOrderFulfillment,
 } from "../models/OrderFulfillment";
 
+import {
+  reconcileVendorEarningsForOrder,
+} from "./vendorEarningReconciliation";
+
+import {
+  reconcileCodOrderPaymentStatus,
+  CodPaymentReconciliationError,
+} from "./codPaymentReconciliation";
+
 import Product from "../models/Product";
 
 // Supported cancellation statuses.
@@ -91,7 +100,7 @@ const calculateSubtotal = (
 
 // Verify complete fulfillment allocation.
 
-const validateFulfillmentAllocation = (
+export const validateFulfillmentAllocation = (
   order: IOrder,
   fulfillments: IOrderFulfillment[]
 ) => {
@@ -724,6 +733,28 @@ if (selection) {
       "This order has changed. Refresh and try again."
     );
   }
+
+  try {
+  await reconcileCodOrderPaymentStatus(
+    updatedOrder._id,
+    session
+  );
+
+  await reconcileVendorEarningsForOrder(
+    updatedOrder._id,
+    session
+  );
+} catch (error) {
+  if (error instanceof CodPaymentReconciliationError) {
+    throw new OrderCancellationError(
+      409,
+      "PAYMENT_RECONCILIATION_REQUIRED",
+      error.message
+    );
+  }
+
+  throw error;
+}
 
   return {
     allCancelled,

@@ -18,6 +18,10 @@ import {
   updateAdminOrderStatus,
 } from "../controllers/adminOrderStatus.controller";
 
+import {
+  confirmFulfillmentPayment,
+} from "../controllers/adminFulfillmentPayment.controller";
+
 const router = Router();
 
 // Only administrators can access order management.
@@ -64,6 +68,14 @@ router.patch(
 router.patch(
   "/:orderId/fulfillments/:fulfillmentId/cancel",
   cancelAdminFulfillment
+);
+
+// Confirm centralized COD payment receipt.
+
+router.post(
+  "/:orderId/fulfillments/:fulfillmentId/payment-confirmation",
+
+  confirmFulfillmentPayment
 );
 
 export default router;
