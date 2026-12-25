@@ -15,6 +15,14 @@ import OrderFulfillment, {
   fulfillmentStatuses,
 } from "../models/OrderFulfillment";
 
+import FulfillmentPayment from "../models/FulfillmentPayment";
+import VendorEarning from "../models/VendorEarning";
+
+import {
+  validateFulfillmentAllocation,
+  OrderCancellationError,
+} from "../utils/orderCancellation";
+
 import Vendor from "../models/Vendor";
 
 import User from "../models/User";
@@ -50,6 +58,21 @@ const paymentStatuses = [
 ] as const;
 
 const objectIdPattern = /^[a-fA-F0-9]{24}$/;
+
+// Convert stored rupee amounts into integer paise.
+const paymentAmountPaise = (value: unknown): number | null => {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+
+  const scaled = value * 100;
+  const rounded = Math.round(scaled);
+
+  return Number.isSafeInteger(rounded) &&
+    Math.abs(scaled - rounded) < 1e-8
+    ? rounded
+    : null;
+};
 
 // Validate order listing filters.
 
@@ -735,6 +758,67 @@ export const getAdminOrderById = async (
           ? "inconsistent"
           : "complete";
 
+    // Read existing COD receipts even when new confirmations are disabled.
+    const paymentConfirmationEnabled =
+      process.env.COD_PAYMENT_CONFIRMATION_ENABLED === "true";
+
+    const fulfillmentIds = fulfillments.map((fulfillment) => fulfillment._id);
+
+    const paymentReceipts = fulfillmentIds.length
+      ? await FulfillmentPayment.find({
+          $or: [
+            { order: order._id },
+            { fulfillment: { $in: fulfillmentIds } },
+          ],
+        })
+          .select(
+            "_id order fulfillment vendor ownershipType currency paymentMethod " +
+            "expectedAmountPaise receivedAmountPaise courierName " +
+            "remittanceReference remittanceLineReference receivedAt confirmedAt notes"
+          )
+          .lean()
+      : [];
+
+    const vendorEarnings = paymentConfirmationEnabled && fulfillmentIds.length
+      ? await VendorEarning.find({
+          fulfillment: { $in: fulfillmentIds },
+        })
+          .select("order fulfillment vendor calculationVersion currency status grossAmountPaise")
+          .lean()
+      : [];
+
+    // Reuse the mutation endpoint's allocation validation.
+    // This is a read-only preview; the POST endpoint validates again.
+    let hasValidPaymentAllocation = false;
+
+    if (order.fulfillmentVersion === 1 && allocationStatus === "complete") {
+      try {
+        validateFulfillmentAllocation(
+          Order.hydrate(order),
+          fulfillments.map((fulfillment) => OrderFulfillment.hydrate(fulfillment))
+        );
+        hasValidPaymentAllocation = true;
+      } catch (error) {
+        if (!(error instanceof OrderCancellationError)) {
+          throw error;
+        }
+      }
+    }
+
+    const subtotalPaise = paymentAmountPaise(order.subtotal);
+    const hasSupportedOrderAmounts =
+      order.shippingCost === 0 &&
+      order.discount === 0 &&
+      subtotalPaise !== null &&
+      subtotalPaise === paymentAmountPaise(order.totalAmount);
+
+    const fulfillmentIdSet = new Set(fulfillmentIds.map(String));
+    const hasOrphanReceipt = paymentReceipts.some(
+      (payment) =>
+        String(payment.order) !== String(order._id) ||
+        !fulfillmentIdSet.has(String(payment.fulfillment))
+    );
+
     // Prepare fulfillment response.
 
     const sellerFulfillments =
@@ -784,10 +868,121 @@ export const getAdminOrderById = async (
                 item.commissionRate ?? null,
             }));
 
+          // Prepare read-only COD confirmation state for this seller.
+          const fulfillmentId = String(fulfillment._id);
+          const expectedAmountPaise = paymentAmountPaise(fulfillment.subtotal);
+
+          const matchingPayments = paymentReceipts.filter(
+            (payment) => String(payment.fulfillment) === fulfillmentId
+          );
+          const existingPayment = matchingPayments[0];
+
+          const validReceipt =
+            matchingPayments.length === 1 &&
+            existingPayment !== undefined &&
+            String(existingPayment.order) === String(order._id) &&
+            existingPayment.ownershipType === fulfillment.ownershipType &&
+            String(existingPayment.vendor ?? "") === String(fulfillment.vendor ?? "") &&
+            existingPayment.currency === "INR" &&
+            existingPayment.paymentMethod === "cod" &&
+            expectedAmountPaise !== null &&
+            expectedAmountPaise > 0 &&
+            existingPayment.expectedAmountPaise === expectedAmountPaise &&
+            existingPayment.receivedAmountPaise === expectedAmountPaise;
+
+          const receipt = validReceipt && existingPayment
+            ? {
+                id: String(existingPayment._id),
+                currency: existingPayment.currency,
+                expectedAmountPaise: existingPayment.expectedAmountPaise,
+                receivedAmountPaise: existingPayment.receivedAmountPaise,
+                courierName: existingPayment.courierName,
+                remittanceReference: existingPayment.remittanceReference,
+                remittanceLineReference: existingPayment.remittanceLineReference,
+                receivedAt: existingPayment.receivedAt,
+                confirmedAt: existingPayment.confirmedAt,
+                notes: existingPayment.notes ?? null,
+              }
+            : null;
+
+          const hasValidOwnership =
+            fulfillment.ownershipType === "vendor"
+              ? Boolean(fulfillment.vendor) &&
+                fulfillment.sellerKey === `vendor:${String(fulfillment.vendor)}`
+              : fulfillment.ownershipType === "platform" &&
+                fulfillment.vendor == null &&
+                fulfillment.sellerKey === "platform";
+
+          const matchingEarnings = vendorEarnings.filter(
+            (earning) => String(earning.fulfillment) === fulfillmentId
+          );
+          const earning = matchingEarnings[0];
+
+          const hasValidVendorEarning =
+            fulfillment.ownershipType !== "vendor" ||
+            (
+              matchingEarnings.length === 1 &&
+              earning !== undefined &&
+              String(earning.order) === String(order._id) &&
+              String(earning.vendor) === String(fulfillment.vendor) &&
+              earning.currency === "INR" &&
+              earning.calculationVersion === 1 &&
+              earning.status === "pending_collection" &&
+              earning.grossAmountPaise === expectedAmountPaise
+            );
+
+          let reason: string | null = null;
+
+          if (matchingPayments.length > 0) {
+            reason = receipt
+              ? "Payment already confirmed."
+              : "Payment records require administrative reconciliation.";
+          } else if (!paymentConfirmationEnabled) {
+            reason = "COD payment confirmation is currently disabled.";
+          } else if (
+            order.fulfillmentVersion !== 1 ||
+            order.paymentMethod !== "cod" ||
+            !["pending", "cod_pending"].includes(order.paymentStatus) ||
+            ["cancelled", "returned", "refunded"].includes(order.orderStatus)
+          ) {
+            reason = "This order is not eligible for payment confirmation.";
+          } else if (
+            !hasValidPaymentAllocation ||
+            !hasSupportedOrderAmounts ||
+            !hasValidOwnership ||
+            hasOrphanReceipt
+          ) {
+            reason = "This order requires administrative reconciliation.";
+          } else if (
+            fulfillment.status !== "delivered" ||
+            !fulfillment.deliveredAt ||
+            !fulfillment.courierName?.trim()
+          ) {
+            reason = "Delivery and courier information are required.";
+          } else if (expectedAmountPaise === null || expectedAmountPaise <= 0) {
+            reason = "The fulfillment amount is invalid.";
+          } else if (
+            !Number.isSafeInteger(fulfillment.__v) ||
+            fulfillment.__v < 0 ||
+            fulfillment.__v >= Number.MAX_SAFE_INTEGER
+          ) {
+            reason = "The fulfillment version is invalid.";
+          } else if (!hasValidVendorEarning) {
+            reason = "Vendor earnings require administrative reconciliation.";
+          }
+
           return {
             id: String(
               fulfillment._id
             ),
+
+            paymentConfirmation: {
+              enabled: paymentConfirmationEnabled,
+              canConfirm: reason === null,
+              expectedAmountPaise,
+              reason,
+              receipt,
+            },
 
             fulfillmentNumber:
               fulfillment.fulfillmentNumber,

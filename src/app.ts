@@ -18,6 +18,7 @@ import adminProductRoutes from "./routes/adminProduct.routes";
 import vendorOrderRoutes from "./routes/vendorOrder.routes";
 import adminOrderRoutes from "./routes/adminOrder.routes";
 import vendorEarningRoutes from "./routes/vendorEarning.routes";
+import adminPaymentRoutes from "./routes/adminPayment.routes";
 
 const app = express();
 if (process.env.NODE_ENV === "production") {
@@ -166,5 +167,7 @@ app.use(
   "/api/vendor/earnings",
   vendorEarningRoutes
 );
+
+app.use("/api/admin/payments", adminPaymentRoutes);
 
 export default app;
