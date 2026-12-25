@@ -1,6 +1,7 @@
 import { Response } from "express";
 
 import { Types } from "mongoose";
+import type { PipelineStage } from "mongoose";
 
 import { z } from "zod";
 
@@ -11,6 +12,7 @@ import VendorEarning, {
 } from "../models/VendorEarning";
 
 import OrderFulfillment from "../models/OrderFulfillment";
+import VendorSettlement from "../models/VendorSettlement";
 
 import type {
   VendorRequest,
@@ -38,6 +40,146 @@ const earningsQuerySchema = z.object({
     ...vendorEarningStatuses,
   ] as const).default("all"),
 }).strict();
+
+// Settlement classification is separate from earnings lifecycle.
+const settlementStatuses = [
+  "not_eligible",
+  "available",
+  "reserved",
+  "paid",
+  "no_payment_due",
+  "requires_review",
+] as const;
+
+type SettlementStatus = (typeof settlementStatuses)[number];
+
+interface SettlementTotals {
+  count: number;
+  vendorAmountPaise: number;
+}
+
+// Use the same calculation for list, totals and detail.
+// Read active claims by earning ID even if its pointer is missing.
+const settlementStages = (): PipelineStage[] => [
+  {
+    $lookup: {
+      from: VendorSettlement.collection.name,
+      localField: "_id",
+      foreignField: "items.earning",
+      let: { earningId: "$_id" },
+      pipeline: [
+        { $match: { active: true } },
+        {
+          $project: {
+            vendor: 1,
+            currency: 1,
+            calculationVersion: 1,
+            status: 1,
+            items: {
+              $filter: {
+                input: "$items",
+                as: "item",
+                cond: { $eq: ["$$item.earning", "$$earningId"] },
+              },
+            },
+          },
+        },
+        { $limit: 2 },
+      ],
+      as: "_settlementClaims",
+    },
+  },
+  {
+    $set: {
+      _claim: { $arrayElemAt: ["$_settlementClaims", 0] },
+    },
+  },
+  {
+    $set: {
+      _claimItem: { $arrayElemAt: ["$_claim.items", 0] },
+      _hasReservation: {
+        $or: [
+          { $ne: [{ $ifNull: ["$settlement", null] }, null] },
+          { $gt: [{ $size: "$_settlementClaims" }, 0] },
+        ],
+      },
+    },
+  },
+  {
+    $set: {
+      settlementStatus: {
+        $switch: {
+          branches: [
+            {
+              case: {
+                $and: [
+                  { $ne: ["$status", "eligible"] },
+                  "$_hasReservation",
+                ],
+              },
+              then: "requires_review",
+            },
+            {
+              case: { $ne: ["$status", "eligible"] },
+              then: "not_eligible",
+            },
+            {
+              case: {
+                $or: [
+                  { $ne: [{ $type: "$eligibleAt" }, "date"] },
+                  { $ne: ["$currency", "INR"] },
+                  { $ne: ["$calculationVersion", 1] },
+                  { $not: [{ $isNumber: "$vendorAmountPaise" }] },
+                  { $lt: ["$vendorAmountPaise", 0] },
+                ],
+              },
+              then: "requires_review",
+            },
+            {
+              case: {
+                $and: [
+                  "$_hasReservation",
+                  { $eq: [{ $size: "$_settlementClaims" }, 1] },
+                  { $eq: ["$settlement", "$_claim._id"] },
+                  { $eq: ["$vendor", "$_claim.vendor"] },
+                  { $eq: ["$_claim.currency", "INR"] },
+                  { $eq: ["$_claim.calculationVersion", 1] },
+                  { $eq: [{ $size: { $ifNull: ["$_claim.items", []] } }, 1] },
+                  { $eq: ["$_claimItem.order", "$order"] },
+                  { $eq: ["$_claimItem.fulfillment", "$fulfillment"] },
+                  { $eq: ["$_claimItem.grossAmountPaise", "$grossAmountPaise"] },
+                  { $eq: ["$_claimItem.commissionAmountPaise", "$commissionAmountPaise"] },
+                  { $eq: ["$_claimItem.vendorAmountPaise", "$vendorAmountPaise"] },
+                  { $eq: ["$_claimItem.eligibleAt", "$eligibleAt"] },
+                  { $eq: [{ $type: "$_claimItem.payment" }, "objectId"] },
+                  { $gt: ["$vendorAmountPaise", 0] },
+                  { $in: ["$_claim.status", ["prepared", "transfer_in_progress", "paid"]] },
+                ],
+              },
+              then: {
+                $cond: [
+                  { $eq: ["$_claim.status", "paid"] },
+                  "paid",
+                  "reserved",
+                ],
+              },
+            },
+            {
+              case: "$_hasReservation",
+              then: "requires_review",
+            },
+            {
+              case: { $eq: ["$vendorAmountPaise", 0] },
+              then: "no_payment_due",
+            },
+          ],
+          default: "available",
+        },
+      },
+    },
+  },
+  { $unset: ["_settlementClaims", "_claim", "_claimItem", "_hasReservation"] },
+];
 
 // Financial summary structure.
 
@@ -73,10 +215,13 @@ type EarningsRecord = Pick<
   | "updatedAt"
 > & {
   fulfillmentNumber: string | null;
+  settlementStatus: SettlementStatus;
 };
 
 interface EarningsAggregation {
   summary: EarningsStatusSummary[];
+
+  settlementSummary: (SettlementTotals & { _id: SettlementStatus })[];
 
   earnings: EarningsRecord[];
 }
@@ -191,8 +336,20 @@ export const getVendorEarnings = async (
           },
         },
 
+        ...settlementStages(),
+
         {
           $facet: {
+            // Independent of the current page or status filter.
+            settlementSummary: [
+              {
+                $group: {
+                  _id: "$settlementStatus",
+                  count: { $sum: 1 },
+                  vendorAmountPaise: { $sum: "$vendorAmountPaise" },
+                },
+              },
+            ],
             // Overall financial summary,
             // independent of the listing filter.
 
@@ -339,7 +496,7 @@ export const getVendorEarnings = async (
                   vendorAmountPaise: 1,
 
                   status: 1,
-
+                  settlementStatus: 1,
                   eligibleAt: 1,
 
                   voidedAt: 1,
@@ -401,6 +558,26 @@ export const getVendorEarnings = async (
     const voided =
       byStatus.voided;
 
+    const bySettlementStatus: Record<SettlementStatus, SettlementTotals> = {
+      not_eligible: { count: 0, vendorAmountPaise: 0 },
+      available: { count: 0, vendorAmountPaise: 0 },
+      reserved: { count: 0, vendorAmountPaise: 0 },
+      paid: { count: 0, vendorAmountPaise: 0 },
+      no_payment_due: { count: 0, vendorAmountPaise: 0 },
+      requires_review: { count: 0, vendorAmountPaise: 0 },
+    };
+
+    for (const row of result?.settlementSummary ?? []) {
+      if (!settlementStatuses.includes(row._id)) {
+        throw new Error("Invalid settlement classification.");
+      }
+
+      bySettlementStatus[row._id] = {
+        count: safeAmount(row.count),
+        vendorAmountPaise: safeAmount(row.vendorAmountPaise),
+      };
+    }
+
     // Exclude cancelled earnings from
     // active financial totals.
 
@@ -435,6 +612,13 @@ export const getVendorEarnings = async (
         voided.count
       ),
 
+      // Historical eligible total remains backward compatible.
+      // Available is the unreserved ledger balance, not a transfer authorization.
+      availableEarningsPaise: bySettlementStatus.available.vendorAmountPaise,
+      reservedEarningsPaise: bySettlementStatus.reserved.vendorAmountPaise,
+      paidEarningsPaise: bySettlementStatus.paid.vendorAmountPaise,
+      reconciliationRequiredPaise: bySettlementStatus.requires_review.vendorAmountPaise,
+      bySettlementStatus,
       byStatus,
     };
 
@@ -484,6 +668,7 @@ export const getVendorEarnings = async (
             earning.vendorAmountPaise,
 
           status: earning.status,
+          settlementStatus: earning.settlementStatus,
 
           eligibleAt:
             earning.eligibleAt ?? null,
@@ -604,20 +789,38 @@ export const getVendorEarningById = async (
     // Retrieve only an earning owned by
     // the authenticated vendor.
 
-    const earning = await VendorEarning.findOne({
-      _id: earningId,
-
-      vendor: vendorId,
-    })
-      .select(
-        "_id order fulfillment vendor " +
-        "calculationVersion currency " +
-        "grossAmountPaise commissionAmountPaise " +
-        "vendorAmountPaise items status " +
-        "eligibleAt voidedAt voidReason " +
-        "createdAt updatedAt"
-      )
-      .lean();
+    const [earning] = await VendorEarning.aggregate<
+      IVendorEarning & { settlementStatus: SettlementStatus }
+    >([
+      {
+        $match: {
+          _id: new Types.ObjectId(earningId),
+          vendor: vendorId,
+        },
+      },
+      ...settlementStages(),
+      {
+        $project: {
+          _id: 1,
+          order: 1,
+          fulfillment: 1,
+          vendor: 1,
+          calculationVersion: 1,
+          currency: 1,
+          grossAmountPaise: 1,
+          commissionAmountPaise: 1,
+          vendorAmountPaise: 1,
+          items: 1,
+          status: 1,
+          settlementStatus: 1,
+          eligibleAt: 1,
+          voidedAt: 1,
+          voidReason: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+    ]);
 
     if (!earning) {
       return res.status(404).json({
@@ -695,6 +898,7 @@ export const getVendorEarningById = async (
           earning.vendorAmountPaise,
 
         status: earning.status,
+        settlementStatus: earning.settlementStatus,
 
         // Original product-level commission snapshots.
 

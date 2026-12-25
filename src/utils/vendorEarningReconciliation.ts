@@ -7,6 +7,7 @@ import Order from "../models/Order";
 import OrderFulfillment from "../models/OrderFulfillment";
 import VendorEarning from "../models/VendorEarning";
 import FulfillmentPayment from "../models/FulfillmentPayment";
+import VendorSettlement from "../models/VendorSettlement";
 
 import {
   calculateVendorFulfillmentEarnings,
@@ -238,6 +239,63 @@ export const reconcileVendorEarningsForOrder = async (
     if (fulfillment.status === "returned") {
       throw inconsistentEarning();
     }
+
+    // Protect reserved and paid vendor earnings.
+
+const activeSettlements = await VendorSettlement.find({
+  "items.earning": earning._id,
+  active: true,
+})
+  .limit(2)
+  .session(session);
+
+if (earning.settlement || activeSettlements.length > 0) {
+  const settlement = activeSettlements[0];
+
+  if (
+    activeSettlements.length !== 1 ||
+    !settlement ||
+    !earning.settlement ||
+    String(settlement._id) !== String(earning.settlement) ||
+    String(settlement.vendor) !== String(earning.vendor) ||
+    settlement.currency !== "INR" ||
+    settlement.calculationVersion !== 1 ||
+    !["prepared", "transfer_in_progress", "paid"].includes(
+      settlement.status
+    ) ||
+    earning.status !== "eligible" ||
+    !earning.eligibleAt ||
+    fulfillment.status !== "delivered" ||
+    !payment
+  ) {
+    throw inconsistentEarning();
+  }
+
+  const matchingItems = settlement.items.filter(
+    (item) => String(item.earning) === String(earning._id)
+  );
+
+  const settlementItem = matchingItems[0];
+
+  if (
+    matchingItems.length !== 1 ||
+    !settlementItem ||
+    String(settlementItem.order) !== String(order._id) ||
+    String(settlementItem.fulfillment) !==
+      String(fulfillment._id) ||
+    String(settlementItem.payment) !== String(payment._id) ||
+    settlementItem.grossAmountPaise !==
+      earning.grossAmountPaise ||
+    settlementItem.commissionAmountPaise !==
+      earning.commissionAmountPaise ||
+    settlementItem.vendorAmountPaise !==
+      earning.vendorAmountPaise ||
+    settlementItem.eligibleAt?.getTime() !==
+      earning.eligibleAt.getTime()
+  ) {
+    throw inconsistentEarning();
+  }
+}
 
     // Cancelled fulfillment: void pending earnings.
 

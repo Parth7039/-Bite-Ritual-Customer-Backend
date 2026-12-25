@@ -63,6 +63,8 @@ export interface IVendorEarning extends Document {
 
   status: VendorEarningStatus;
 
+  settlement?: Types.ObjectId | null;
+
   eligibleAt?: Date;
 
   voidedAt?: Date;
@@ -270,6 +272,12 @@ const vendorEarningSchema =
         required: true,
       },
 
+      settlement: {
+        type: Schema.Types.ObjectId,
+        ref: "VendorSettlement",
+        default: null,
+      },
+
       eligibleAt: {
         type: Date,
       },
@@ -310,6 +318,16 @@ vendorEarningSchema.pre(
         "New earnings must start as pending collection."
       );
     }
+
+    if (
+  this.settlement &&
+  this.status !== "eligible"
+) {
+  this.invalidate(
+    "settlement",
+    "Only eligible earnings can belong to a settlement."
+  );
+}
 
     if (!Array.isArray(this.items)) {
       return;
