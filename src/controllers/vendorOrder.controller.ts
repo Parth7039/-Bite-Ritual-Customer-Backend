@@ -297,8 +297,6 @@ export const getVendorOrderById = async (
         vendor: vendorId,
       })
 
-        .select("-__v")
-
         .lean();
 
     // Do not reveal whether another vendor
