@@ -14,6 +14,11 @@ import {
   getVendorEarningById,
 } from "../controllers/vendorEarning.controller";
 
+import {
+  getVendorSettlements,
+  getVendorSettlementById,
+} from "../controllers/vendorSettlement.controller";
+
 const router = Router();
 
 // Require authenticated vendor access.
@@ -38,6 +43,13 @@ router.use((_req, res, next) => {
 // Retrieve earnings and financial summary.
 
 // Retrieve all vendor earnings.
+
+router.get("/settlements", getVendorSettlements);
+
+router.get(
+  "/settlements/:settlementId",
+  getVendorSettlementById
+);
 
 router.get(
   "/",
