@@ -598,11 +598,6 @@ await createVendorEarnings(
 createdOrder = await Order.findById(
   parentOrder._id
 )
-
-// Retrieve the customer-facing order.
-createdOrder = await Order.findById(
-  parentOrder._id
-)
   .select(customerOrderFields)
   .session(session);
 
@@ -657,10 +652,6 @@ if (!createdOrder) {
       });
     }
 
-    return res.status(500).json({
-      success: false,
-      message: "Unable to place your order. Please try again.",
-    });
     if (
       error.message ===
       "VENDOR_EARNINGS_STORAGE_NOT_READY"
@@ -674,6 +665,11 @@ if (!createdOrder) {
           "Checkout is temporarily unavailable. Please try again later.",
       });
     }
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to place your order. Please try again.",
+    });
   } finally {
     await session.endSession();
   }
