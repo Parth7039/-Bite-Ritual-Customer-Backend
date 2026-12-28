@@ -19,6 +19,10 @@ import {
   getVendorSettlementById,
 } from "../controllers/vendorSettlement.controller";
 
+import {
+  getVendorDashboardAnalytics,
+} from "../controllers/vendorDashboardAnalytics.controller";
+
 const router = Router();
 
 // Require authenticated vendor access.
@@ -61,6 +65,11 @@ router.get(
 router.get(
   "/:earningId",
   getVendorEarningById
+);
+
+router.get(
+  "/dashboard-analytics",
+  getVendorDashboardAnalytics
 );
 
 export default router;
