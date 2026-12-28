@@ -63,13 +63,13 @@ router.get(
 // Retrieve individual earnings details.
 
 router.get(
-  "/:earningId",
-  getVendorEarningById
+  "/dashboard-analytics",
+  getVendorDashboardAnalytics
 );
 
 router.get(
-  "/dashboard-analytics",
-  getVendorDashboardAnalytics
+  "/:earningId",
+  getVendorEarningById
 );
 
 export default router;
