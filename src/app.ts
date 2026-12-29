@@ -21,8 +21,11 @@ import vendorEarningRoutes from "./routes/vendorEarning.routes";
 import adminPaymentRoutes from "./routes/adminPayment.routes";
 import adminVendorSettlementRoutes from "./routes/adminVendorSettlement.routes";
 import adminCustomerRoutes from "./routes/adminCustomer.routes";
+import type { ErrorRequestHandler } from "express";
+import { getAllowedOrigins } from "./config/env";
 
 const app = express();
+app.disable("x-powered-by");
 if (process.env.NODE_ENV === "production") {
   app.set("trust proxy", 1);
 }
@@ -31,35 +34,41 @@ if (process.env.NODE_ENV === "production") {
 app.use(helmet());
 
 // Allowed frontend origins
-const allowedOrigins = [
-  // Local development
-  "http://localhost:3000",
-  "http://localhost:3001",
-  "http://localhost:3002",
+const allowedOrigins = getAllowedOrigins();
 
-  // Live customer website
-  "https://www.biteritual.cv",
-  "https://biteritual.cv",
+// Reject untrusted origins and protect
+// state-changing browser requests.
 
-  // Live vendor website
-  "https://biteritualvendor.vercel.app",
+app.use((req, res, next) => {
+  const origin = req.get("Origin");
 
-  // Live admin website
-  "https://biteritualadmin.vercel.app",
+  if (origin && !allowedOrigins.includes(origin)) {
+    return res.status(403).json({
+      success: false,
+      code: "ORIGIN_NOT_ALLOWED",
+      message: "Request origin is not allowed.",
+    });
+  }
 
-  // Environment variables
-  process.env.CLIENT_URL,
-  process.env.VENDOR_CLIENT_URL,
-  process.env.ADMIN_CLIENT_URL,
-]
-  .filter(
-    (origin): origin is string =>
-      typeof origin === "string" &&
-      origin.trim().length > 0
-  )
-  .map((origin) =>
-    origin.trim().replace(/\/+$/, "")
-  );
+  const safeMethods = [
+    "GET",
+    "HEAD",
+    "OPTIONS",
+  ];
+
+  if (
+    !safeMethods.includes(req.method) &&
+    !origin
+  ) {
+    return res.status(403).json({
+      success: false,
+      code: "ORIGIN_REQUIRED",
+      message: "Request origin is required.",
+    });
+  }
+
+  next();
+});
 
 // CORS configuration
 app.use(
@@ -183,5 +192,69 @@ app.use(
   "/api/admin/customers",
   adminCustomerRoutes
 );
+
+// Handle unknown API endpoints.
+
+app.use((_req, res) => {
+  return res.status(404).json({
+    success: false,
+    code: "ROUTE_NOT_FOUND",
+    message: "Requested endpoint was not found.",
+  });
+});
+
+// Centralized API error handling.
+
+const errorHandler: ErrorRequestHandler = (
+  error,
+  req,
+  res,
+  next
+) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+
+  const candidate = error?.status;
+
+  const status =
+    typeof candidate === "number" &&
+    Number.isInteger(candidate) &&
+    candidate >= 400 &&
+    candidate <= 599
+      ? candidate
+      : 500;
+
+  if (status >= 500) {
+    console.error("Unhandled API error", {
+      method: req.method,
+      status,
+    });
+  }
+
+  let message = "Unable to process the request.";
+
+  if (status === 400) {
+    message = "Invalid request data.";
+  } else if (status === 413) {
+    message = "Request payload is too large.";
+  } else if (status === 415) {
+    message = "Unsupported request format.";
+  } else if (status >= 500) {
+    message = "An internal server error occurred.";
+  }
+
+  res.status(status).json({
+    success: false,
+    message,
+    code:
+      status >= 500
+        ? "INTERNAL_SERVER_ERROR"
+        : "REQUEST_ERROR",
+  });
+};
+
+app.use(errorHandler);
 
 export default app;

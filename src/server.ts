@@ -1,29 +1,117 @@
-import dotenv from "dotenv";
+import "dotenv/config";
 
-dotenv.config();
+import type { Server } from "node:http";
 
 import app from "./app";
-import {connectDatabase} from "./config/database";
 
-const PORT = Number(process.env.PORT || 5000);
+import {
+  validateEnvironment,
+  EnvironmentError,
+} from "./config/env";
 
-const startServer = async () => {
+import {
+  connectDatabase,
+  disconnectDatabase,
+} from "./config/database";
+
+let server: Server | undefined;
+
+let shuttingDown = false;
+
+const shutdown = async (
+  exitCode = 0
+): Promise<void> => {
+  if (shuttingDown) return;
+
+  shuttingDown = true;
+
+  console.log("Graceful shutdown started");
+
+  const timeout = setTimeout(() => {
+    console.error("Graceful shutdown timed out");
+    process.exit(1);
+  }, 25000);
+
   try {
-    await connectDatabase();
+    const httpServer = server;
 
-    app.listen(PORT, "0.0.0.0", () => {
-      console.log(
-        `Server running on port ${PORT}`
-      );
-    });
+    if (httpServer?.listening) {
+      await new Promise<void>((resolve, reject) => {
+        httpServer.close((error) => {
+          if (error) {
+            reject(error);
+            return;
+          }
 
-  } catch (error) {
-    console.error(
-      "Failed to start server:",
-      error
-    );
+          resolve();
+        });
+      });
+
+      console.log("HTTP server closed");
+    }
+
+    await disconnectDatabase();
+
+    clearTimeout(timeout);
+
+    console.log("Graceful shutdown completed");
+
+    process.exit(exitCode);
+  } catch {
+    clearTimeout(timeout);
+
+    console.error("Graceful shutdown failed");
 
     process.exit(1);
+  }
+};
+
+const startServer = async (): Promise<void> => {
+  try {
+    const { port } = validateEnvironment();
+
+    await connectDatabase();
+
+    const httpServer = app.listen(
+      port,
+      "0.0.0.0",
+      () => {
+        console.log(`Server running on port ${port}`);
+
+        console.log(
+          `Environment: ${
+            process.env.NODE_ENV || "development"
+          }`
+        );
+      }
+    );
+
+    server = httpServer;
+
+    httpServer.on("error", () => {
+      console.error("HTTP server error");
+
+      void shutdown(1);
+    });
+
+    process.once("SIGTERM", () => {
+      void shutdown();
+    });
+
+    process.once("SIGINT", () => {
+      void shutdown();
+    });
+  } catch (error: unknown) {
+    if (error instanceof EnvironmentError) {
+      console.error(
+        "Configuration error:",
+        error.message
+      );
+    } else {
+      console.error("Unable to start the backend.");
+    }
+
+    await shutdown(1);
   }
 };
 
