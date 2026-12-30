@@ -23,6 +23,7 @@ import adminVendorSettlementRoutes from "./routes/adminVendorSettlement.routes";
 import adminCustomerRoutes from "./routes/adminCustomer.routes";
 import type { ErrorRequestHandler } from "express";
 import { getAllowedOrigins } from "./config/env";
+import onlineCheckoutRoutes from "./routes/onlineCheckout.routes";
 
 const app = express();
 app.disable("x-powered-by");
@@ -191,6 +192,11 @@ app.use(
 app.use(
   "/api/admin/customers",
   adminCustomerRoutes
+);
+
+app.use(
+  "/api/online-checkouts",
+  onlineCheckoutRoutes
 );
 
 // Handle unknown API endpoints.

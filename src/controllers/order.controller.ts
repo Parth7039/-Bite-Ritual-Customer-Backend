@@ -1,17 +1,15 @@
-
 import { Response } from "express";
 import { AuthRequest } from "../middleware/auth.middleware";
 import mongoose from "mongoose";
 import Order, { type IOrder } from "../models/Order";
 import { randomBytes } from "crypto";
-import Product from "../models/Product";
-import User, { IAddress } from "../models/User";
-import Vendor from "../models/Vendor";
-
 import {
-  evaluateVendorEligibility,
-  isValidCommissionRate,
-} from "../utils/vendorEligibility";
+  CheckoutInputError,
+  normalizeCheckout,
+  reserveCheckoutInventory,
+  isVendorCheckoutEnabled,
+  toOrderItems,
+} from "../utils/checkoutInventory";
 
 import {
   cancelOrderAllocation,
@@ -211,315 +209,61 @@ export const getOrderById = async (
 
 
 // POST /api/orders
-export const createOrder = async (req: AuthRequest, res: Response) => {
+export const createOrder = async (
+  req: AuthRequest,
+  res: Response
+) => {
   if (!req.userId) {
-    return res.status(401).json({ success: false, message: "Authentication required." });
-  }
-  if (req.role !== "customer") {
-    return res.status(403).json({ success: false, message: "Customer access required." });
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required.",
+    });
   }
 
+  if (req.role !== "customer") {
+    return res.status(403).json({
+      success: false,
+      message: "Customer access required.",
+    });
+  }
+
+  const userId = req.userId;
   const session = await mongoose.startSession();
 
   try {
-    const { items, addressId, paymentMethod } = req.body;
-
-    // 1. Validate request
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Your cart is empty.",
-      });
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(String(addressId))) {
-      return res.status(400).json({
-        success: false,
-        message: "Please select a valid shipping address.",
-      });
-    }
-
-    // Online payment will be enabled after payment gateway integration.
-    if (paymentMethod !== "cod") {
+    if (req.body?.paymentMethod !== "cod") {
       return res.status(400).json({
         success: false,
         message: "Currently, only Cash on Delivery is available.",
       });
     }
 
-    // 2. Validate and combine duplicate product entries
-    const quantities = new Map<string, number>();
-
-    const expectedPrices = new Map<string, number>();
-
-    for (const item of items) {
-      if (
-        !item ||
-        typeof item.productId !== "string" ||
-        !mongoose.Types.ObjectId.isValid(item.productId) ||
-        !Number.isInteger(item.quantity) ||
-        item.quantity < 1 ||
-        item.quantity > 10
-      ) {
-        return res.status(400).json({
-          success: false,
-          message: "One or more cart items are invalid.",
-        });
-      }
-
-      const productId = item.productId.toLowerCase();
-      if (item.expectedUnitPrice !== undefined) {
-        const price = item.expectedUnitPrice;
-
-        if (
-          typeof price !== "number" ||
-          !Number.isFinite(price) ||
-          price <= 0
-        ) {
-          return res.status(400).json({
-            success: false,
-            message: "Invalid expected product price.",
-          });
-        }
-
-        const scaledPrice = price * 100;
-        const pricePaise = Math.round(scaledPrice);
-
-        if (
-          !Number.isSafeInteger(pricePaise) ||
-          Math.abs(scaledPrice - pricePaise) >= 1e-8
-        ) {
-          return res.status(400).json({
-            success: false,
-            message: "Invalid product price precision.",
-          });
-        }
-
-        if (
-          expectedPrices.has(productId) &&
-          expectedPrices.get(productId) !== pricePaise
-        ) {
-          return res.status(400).json({
-            success: false,
-            message: "Conflicting product prices in your cart.",
-          });
-        }
-
-        expectedPrices.set(productId, pricePaise);
-      }
-      const newQuantity =
-        (quantities.get(productId) || 0) + item.quantity;
-
-      if (newQuantity > 10) {
-        return res.status(400).json({
-          success: false,
-          message: "Maximum quantity per product is 10.",
-        });
-      }
-
-      quantities.set(productId, newQuantity);
-    }
+    const checkout = normalizeCheckout(req.body);
 
     let createdOrder: IOrder | null = null;
 
-    const vendorCheckoutEnabled =
-      process.env.VENDOR_CHECKOUT_ENABLED === "true" &&
-      process.env.PUBLIC_VENDOR_CATALOGUE_ENABLED === "true";
+    const vendorCheckoutEnabled = isVendorCheckoutEnabled();
 
-      // Initialize the fulfillment collection and indexes
-      // before entering the checkout transaction.
-      await OrderFulfillment.init();
+    // Initialize fulfillment storage before the transaction.
+    await OrderFulfillment.init();
 
-      // Verify financial storage before accepting
-      // orders containing vendor products.
+    if (vendorCheckoutEnabled) {
+      await verifyVendorEarningStorage();
+    }
 
-      if (vendorCheckoutEnabled) {
-        await verifyVendorEarningStorage();
-      }
-
-    // 3. Create order and update inventory atomically
+    // Reserve inventory and create all order records atomically.
     await session.withTransaction(async () => {
-      const user = await User.findById(req.userId)
-        .select("addresses")
-        .session(session);
-
-      if (!user) {
-        throw new Error("USER_NOT_FOUND");
-      }
-
-      const selectedAddress = user.addresses.find(
-        (address: IAddress) => address._id?.toString() === String(addressId)
+      const reserved = await reserveCheckoutInventory(
+        userId,
+        checkout,
+        session
       );
 
-      if (!selectedAddress) {
-        throw new Error("ADDRESS_NOT_FOUND");
-      }
+      const orderItems = toOrderItems(reserved.items);
 
-      const orderItems: IOrder["items"] = [];
+      const subtotal = reserved.subtotalPaise / 100;
 
-let subtotalPaise = 0;
-
-for (const [productId, quantity] of quantities.entries()) {
-  // Verify product visibility and stock while
-  // atomically reserving inventory.
-  const product = await Product.findOneAndUpdate(
-    {
-      _id: productId,
-
-      approvalStatus: "approved",
-
-      isActive: true,
-
-      isArchived: false,
-
-      isAdminRestricted: false,
-
-      stock: {
-        $gte: quantity,
-      },
-
-      price: {
-        $gt: 0,
-      },
-
-      $or: [
-        {
-          ownershipType: "platform",
-          vendor: null,
-        },
-
-        ...(vendorCheckoutEnabled
-          ? [
-              {
-                ownershipType: "vendor" as const,
-                vendor: { $ne: null },
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      $inc: {
-        stock: -quantity,
-        __v: 1,
-      },
-    },
-    {
-      new: true,
-      session,
-    }
-  );
-
-  if (!product) {
-    throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
-  }
-
-  let vendorId: mongoose.Types.ObjectId | null = null;
-
-  let commissionRate: number | null = null;
-
-  // Independently verify vendor selling eligibility.
-  if (product.ownershipType === "vendor") {
-    if (!product.vendor) {
-      throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
-    }
-
-    const vendor = await Vendor.findById(product.vendor)
-      .session(session)
-      .lean();
-
-    if (!vendor) {
-      throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
-    }
-
-    const vendorAccount = await User.findById(vendor.user)
-      .select("role isActive")
-      .session(session)
-      .lean();
-
-    const eligibility = evaluateVendorEligibility(
-      vendor,
-      vendorAccount
-    );
-
-    if (
-      !eligibility.canSell ||
-      !isValidCommissionRate(vendor.commissionRate)
-    ) {
-      throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
-    }
-
-    vendorId = product.vendor;
-
-    // Preserve the commission at the time of purchase.
-    commissionRate = vendor.commissionRate;
-  }
-
-  // Calculate monetary values using integer paise.
-  const scaledPrice = product.price * 100;
-
-  const unitPricePaise = Math.round(scaledPrice);
-
-  if (
-    !Number.isFinite(product.price) ||
-    product.price <= 0 ||
-    !Number.isSafeInteger(unitPricePaise) ||
-    Math.abs(scaledPrice - unitPricePaise) >= 1e-8
-  ) {
-    throw new Error(`PRODUCT_UNAVAILABLE:${productId}`);
-  }
-
-  const expectedPricePaise =
-      expectedPrices.get(productId);
-
-    if (
-      expectedPricePaise !== undefined &&
-      expectedPricePaise !== unitPricePaise
-    ) {
-      throw new Error("PRODUCT_PRICE_CHANGED");
-    }
-
-      const totalPricePaise = unitPricePaise * quantity;
-
-      if (
-        !Number.isSafeInteger(totalPricePaise) ||
-        !Number.isSafeInteger(
-          subtotalPaise + totalPricePaise
-        )
-      ) {
-        throw new Error("ORDER_TOTAL_INVALID");
-      }
-
-  subtotalPaise += totalPricePaise;
-
-  // Create a permanent snapshot of the purchased item.
-  orderItems.push({
-    productId: String(product._id),
-
-    ownershipType: product.ownershipType,
-
-    vendor: vendorId,
-
-    commissionRate,
-
-    name: product.name,
-
-    slug: product.slug,
-
-    image: product.images?.[0],
-
-    quantity,
-
-    unitPrice: unitPricePaise / 100,
-
-    totalPrice: totalPricePaise / 100,
-  });
-}
-
-const subtotal = subtotalPaise / 100;
-
-      // Temporary checkout configuration:
-      // Shipping is free until the actual shipping policy is decided.
+      // Shipping and discounts are zero in the current version.
       const shippingCost = 0;
       const discount = 0;
       const totalAmount = subtotal + shippingCost - discount;
@@ -527,34 +271,20 @@ const subtotal = subtotalPaise / 100;
       const orderNumber =
         `BR-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`;
 
-      const order = await Order.create(
+      const [parentOrder] = await Order.create(
         [
           {
             orderNumber,
-
             fulfillmentVersion: 1,
-
-            user: req.userId,
-
+            user: userId,
             items: orderItems,
-            shippingAddress: {
-              fullName: selectedAddress.fullName,
-              phone: selectedAddress.phone,
-              addressLine1: selectedAddress.addressLine1,
-              addressLine2: selectedAddress.addressLine2,
-              city: selectedAddress.city,
-              state: selectedAddress.state,
-              postalCode: selectedAddress.postalCode,
-              country: selectedAddress.country,
-            },
+            shippingAddress: reserved.shippingAddress,
             subtotal,
             shippingCost,
             discount,
             totalAmount,
-
             cancelledSubtotal: 0,
             remainingAmount: totalAmount,
-
             paymentMethod: "cod",
             paymentStatus: "cod_pending",
             orderStatus: "placed",
@@ -570,40 +300,29 @@ const subtotal = subtotalPaise / 100;
         { session }
       );
 
-      const parentOrder = order[0];
+      if (!parentOrder) {
+        throw new Error("ORDER_CREATION_FAILED");
+      }
 
-if (!parentOrder) {
-  throw new Error("ORDER_CREATION_FAILED");
-}
+      // Create independent seller fulfillments.
+      await createOrderFulfillments(
+        parentOrder._id,
+        parentOrder.orderNumber,
+        orderItems,
+        session
+      );
 
-// Create separate seller fulfillment records.
-// Create separate seller fulfillment records.
-await createOrderFulfillments(
-  parentOrder._id,
+      // Generate vendor earnings records.
+      await createVendorEarnings(parentOrder, session);
 
-  parentOrder.orderNumber,
+      // Retrieve the customer-facing order.
+      createdOrder = await Order.findById(parentOrder._id)
+        .select(customerOrderFields)
+        .session(session);
 
-  orderItems,
-
-  session
-);
-
-// Generate vendor earnings records.
-await createVendorEarnings(
-  parentOrder,
-  session
-);
-
-// Retrieve the customer-facing order.
-createdOrder = await Order.findById(
-  parentOrder._id
-)
-  .select(customerOrderFields)
-  .session(session);
-
-if (!createdOrder) {
-  throw new Error("ORDER_CREATION_FAILED");
-}
+      if (!createdOrder) {
+        throw new Error("ORDER_CREATION_FAILED");
+      }
     });
 
     return res.status(201).json({
@@ -611,58 +330,61 @@ if (!createdOrder) {
       message: "Your order has been placed successfully.",
       order: createdOrder,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    if (error instanceof CheckoutInputError) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
     console.error("Create order error:", error);
 
-    if (error.message === "USER_NOT_FOUND") {
+    const message = error instanceof Error ? error.message : "";
+
+    if (message === "USER_NOT_FOUND") {
       return res.status(404).json({
         success: false,
         message: "User not found.",
       });
     }
 
-    if (error.message === "ADDRESS_NOT_FOUND") {
+    if (message === "ADDRESS_NOT_FOUND") {
       return res.status(404).json({
         success: false,
         message: "Selected shipping address was not found.",
       });
     }
 
-    if (error.message === "ORDER_TOTAL_INVALID") {
-  return res.status(400).json({
-    success: false,
-    message:
-      "The order total is invalid. Please update your cart.",
-  });
-}
-
-   if (error.message === "PRODUCT_PRICE_CHANGED") {
-  return res.status(409).json({
-    success: false,
-    code: "PRODUCT_PRICE_CHANGED",
-    message:
-      "One or more product prices have changed. Please review the updated order total before placing your order again.",
-  });
-}
-
-    if (error.message?.startsWith("PRODUCT_UNAVAILABLE:")) {
-      return res.status(409).json({
+    if (message === "ORDER_TOTAL_INVALID") {
+      return res.status(400).json({
         success: false,
-        message: "A product is unavailable or does not have enough stock. Please refresh your cart.",
+        message: "The order total is invalid. Please update your cart.",
       });
     }
 
-    if (
-      error.message ===
-      "VENDOR_EARNINGS_STORAGE_NOT_READY"
-    ) {
+    if (message === "PRODUCT_PRICE_CHANGED") {
+      return res.status(409).json({
+        success: false,
+        code: "PRODUCT_PRICE_CHANGED",
+        message:
+          "One or more product prices have changed. Please review the updated order total before placing your order again.",
+      });
+    }
+
+    if (message.startsWith("PRODUCT_UNAVAILABLE:")) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "A product is unavailable or does not have enough stock. Please refresh your cart.",
+      });
+    }
+
+    if (message === "VENDOR_EARNINGS_STORAGE_NOT_READY") {
       return res.status(503).json({
         success: false,
-
         code: "CHECKOUT_TEMPORARILY_UNAVAILABLE",
-
-        message:
-          "Checkout is temporarily unavailable. Please try again later.",
+        message: "Checkout is temporarily unavailable. Please try again later.",
       });
     }
 
@@ -674,7 +396,6 @@ if (!createdOrder) {
     await session.endSession();
   }
 };
-
 
 // PATCH /api/orders/:orderId/cancel
 // Cancel an eligible order and restore its inventory.

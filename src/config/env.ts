@@ -120,6 +120,7 @@ export const validateEnvironment = (): {
     "VENDOR_CHECKOUT_ENABLED",
     "COD_PAYMENT_CONFIRMATION_ENABLED",
     "VENDOR_SETTLEMENTS_ENABLED",
+    "RAZORPAY_PAYMENTS_ENABLED",
   ];
 
   for (const flag of flags) {
@@ -186,6 +187,20 @@ export const validateEnvironment = (): {
       );
     }
   }
+
+  if (
+  process.env.RAZORPAY_PAYMENTS_ENABLED === "true"
+) {
+  const razorpayKeyId = required("RAZORPAY_KEY_ID");
+
+  required("RAZORPAY_KEY_SECRET");
+
+  if (!razorpayKeyId.startsWith("rzp_test_")) {
+    throw new EnvironmentError(
+      "Only Razorpay test credentials are currently supported."
+    );
+  }
+}
 
   getAllowedOrigins();
 

@@ -4,6 +4,7 @@ import type { IOrder } from "../models/Order";
 
 import VendorEarning from "../models/VendorEarning";
 import OrderFulfillment from "../models/OrderFulfillment";
+import OnlineCheckout from "../models/OnlineCheckout";
 
 import {
   calculateVendorFulfillmentEarnings,
@@ -60,18 +61,52 @@ export const createVendorEarnings = async (
     );
   }
 
-  // Ensure this is a newly created modern COD order.
+  // Verify the supported payment method and order state.
+
+const isCodOrder =
+  order.paymentMethod === "cod" &&
+  order.paymentStatus === "cod_pending";
+
+const isOnlineOrder =
+  order.paymentMethod === "razorpay" &&
+  order.paymentStatus === "paid";
+
+if (
+  order.fulfillmentVersion !== 1 ||
+  order.orderStatus !== "placed" ||
+  (!isCodOrder && !isOnlineOrder)
+) {
+  throw new Error(
+    "Order is not eligible for earnings creation."
+  );
+}
+
+// Prepaid orders must have a matching
+// confirmed online checkout record.
+
+if (isOnlineOrder) {
+  const checkout = await OnlineCheckout.findOne({
+    order: order._id,
+    user: order.user,
+    status: "completed",
+    inventoryStatus: "consumed",
+  }).session(session);
 
   if (
-    order.fulfillmentVersion !== 1 ||
-    order.paymentMethod !== "cod" ||
-    order.paymentStatus !== "cod_pending" ||
-    order.orderStatus !== "placed"
+    !checkout ||
+    !checkout.gatewayOrderId ||
+    !checkout.capturedPaymentId ||
+    !checkout.capturedAt ||
+    checkout.currency !== "INR" ||
+    checkout.amountPaise !== Math.round(
+      order.totalAmount * 100
+    )
   ) {
     throw new Error(
-      "Order is not eligible for earnings creation."
+      "ONLINE_PAYMENT_RECONCILIATION_REQUIRED"
     );
   }
+}
 
   // Platform-only orders do not generate vendor earnings.
 
