@@ -25,6 +25,7 @@ import type { ErrorRequestHandler } from "express";
 import { getAllowedOrigins } from "./config/env";
 import onlineCheckoutRoutes from "./routes/onlineCheckout.routes";
 import razorpayWebhookRoutes from "./routes/razorpayWebhook.routes";
+import adminOnlineRefundRoutes from "./routes/adminOnlineRefund.routes";
 
 const app = express();
 app.disable("x-powered-by");
@@ -215,6 +216,13 @@ app.use((_req, res) => {
     message: "Requested endpoint was not found.",
   });
 });
+
+// Administrative online refund management.
+
+app.use(
+  "/api/admin/refunds",
+  adminOnlineRefundRoutes
+);
 
 // Centralized API error handling.
 

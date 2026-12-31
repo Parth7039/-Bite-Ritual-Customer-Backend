@@ -68,6 +68,8 @@ export interface IOnlineCheckout extends Document {
   capturedAt?: Date;
   order?: Types.ObjectId;
   expiresAt: Date;
+  recoveryNextAttemptAt?: Date;
+  recoveryError?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -257,6 +259,15 @@ const onlineCheckoutSchema =
         required: true,
         immutable: true,
       },
+
+      recoveryNextAttemptAt: {
+        type: Date,
+      },
+
+      recoveryError: {
+        type: String,
+        maxlength: 500,
+      },
     },
     {
       timestamps: true,
@@ -424,6 +435,15 @@ onlineCheckoutSchema.index({
 onlineCheckoutSchema.index({
   status: 1,
   expiresAt: 1,
+});
+
+// Recovery and expiration scanner queries.
+
+onlineCheckoutSchema.index({
+  inventoryStatus: 1,
+  status: 1,
+  expiresAt: 1,
+  recoveryNextAttemptAt: 1,
 });
 
 // Allow only one active inventory reservation per customer.

@@ -1,4 +1,3 @@
-import OnlineCheckout from "../models/OnlineCheckout";
 
 import RazorpayWebhookEvent, {
   type IRazorpayWebhookEvent,
@@ -15,6 +14,10 @@ import {
 import {
   finalizeOnlineCheckout,
 } from "../utils/finalizeOnlineCheckout";
+
+import {
+  resolveCheckoutForGatewayOrder,
+} from "../utils/razorpayOrderRecovery";
 
 // Worker configuration.
 
@@ -221,9 +224,10 @@ const processWebhookEvent = async (
 
     // Find the corresponding checkout.
 
-    const checkout = await OnlineCheckout.findOne({
-      gatewayOrderId: event.gatewayOrderId,
-    });
+    const checkout =
+  await resolveCheckoutForGatewayOrder(
+    event.gatewayOrderId
+  );
 
     if (!checkout) {
       await scheduleRetry(

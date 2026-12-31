@@ -134,6 +134,14 @@ export const finalizeOnlineCheckout = async (
           checkout.capturedAt =
             checkout.capturedAt || payment.verifiedAt;
 
+          // Preserve the reason for administrative refund review.
+          // Released inventory must not be consumed or restored again.
+
+          checkout.recoveryError =
+            "PAYMENT_CAPTURED_AFTER_INVENTORY_RELEASE";
+
+          checkout.recoveryNextAttemptAt = undefined;
+
           await checkout.save({ session });
 
           return {
@@ -269,6 +277,12 @@ export const finalizeOnlineCheckout = async (
           checkout.capturedAt || payment.verifiedAt;
 
         checkout.order = order._id;
+
+        // Clear obsolete recovery metadata after successful finalization.
+
+        checkout.recoveryError = undefined;
+
+        checkout.recoveryNextAttemptAt = undefined;
 
         await checkout.save({ session });
 
