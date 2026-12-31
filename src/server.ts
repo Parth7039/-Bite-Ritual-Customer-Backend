@@ -16,6 +16,10 @@ import {
 
 let server: Server | undefined;
 
+let stopRazorpayWebhookWorker:
+  | (() => Promise<void>)
+  | undefined;
+
 let shuttingDown = false;
 
 const shutdown = async (
@@ -50,6 +54,8 @@ const shutdown = async (
       console.log("HTTP server closed");
     }
 
+    await stopRazorpayWebhookWorker?.();
+
     await disconnectDatabase();
 
     clearTimeout(timeout);
@@ -71,6 +77,14 @@ const startServer = async (): Promise<void> => {
     const { port } = validateEnvironment();
 
     await connectDatabase();
+    const {
+      startRazorpayWebhookWorker,
+    } = await import(
+      "./workers/razorpayWebhook.worker.js"
+    );
+
+    stopRazorpayWebhookWorker =
+      startRazorpayWebhookWorker();
 
     const httpServer = app.listen(
       port,

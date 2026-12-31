@@ -24,6 +24,7 @@ import adminCustomerRoutes from "./routes/adminCustomer.routes";
 import type { ErrorRequestHandler } from "express";
 import { getAllowedOrigins } from "./config/env";
 import onlineCheckoutRoutes from "./routes/onlineCheckout.routes";
+import razorpayWebhookRoutes from "./routes/razorpayWebhook.routes";
 
 const app = express();
 app.disable("x-powered-by");
@@ -33,6 +34,12 @@ if (process.env.NODE_ENV === "production") {
 
 // Security headers
 app.use(helmet());
+
+// Razorpay server-to-server webhooks.
+app.use(
+  "/api/webhooks/razorpay",
+  razorpayWebhookRoutes
+);
 
 // Allowed frontend origins
 const allowedOrigins = getAllowedOrigins();
