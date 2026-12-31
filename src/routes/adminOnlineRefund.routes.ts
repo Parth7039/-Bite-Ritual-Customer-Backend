@@ -7,6 +7,8 @@ import {
 
 import {
   prepareLateCheckoutRefund,
+
+  submitAdminOnlineRefund,
 } from "../controllers/adminOnlineRefund.controller";
 
 const router = Router();
@@ -36,6 +38,12 @@ router.post(
   "/late-checkouts/:checkoutId/prepare",
 
   prepareLateCheckoutRefund
+);
+
+router.post(
+  "/:refundId/submit",
+
+  submitAdminOnlineRefund
 );
 
 export default router;

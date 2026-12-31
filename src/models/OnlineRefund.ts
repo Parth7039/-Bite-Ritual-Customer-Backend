@@ -44,6 +44,10 @@ export interface IOnlineRefund extends Document {
 
   requestedBy: Types.ObjectId;
 
+  submittedBy?: Types.ObjectId;
+
+  gatewayStatus?: "pending" | "processed" | "failed";
+
   submittedAt?: Date;
 
   processedAt?: Date;
@@ -193,6 +197,21 @@ const onlineRefundSchema =
         required: true,
 
         immutable: true,
+      },
+      submittedBy: {
+        type: Schema.Types.ObjectId,
+
+        ref: "User",
+      },
+
+      gatewayStatus: {
+        type: String,
+
+        enum: [
+          "pending",
+          "processed",
+          "failed",
+        ],
       },
 
       submittedAt: Date,

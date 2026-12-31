@@ -14,6 +14,18 @@ import OnlineRefund, {
 
 import Order from "../models/Order";
 
+import {
+  getRazorpayClient,
+} from "../config/razorpay";
+
+import {
+  fetchVerifiedRazorpayPayment,
+} from "../utils/razorpayVerification";
+
+import {
+  submitRefundToRazorpay,
+} from "../utils/razorpayRefund";
+
 let storagePromise: Promise<void> | undefined;
 
 export const ensureOnlineRefundStorage =
@@ -71,6 +83,13 @@ const serializeRefund = (
   createdAt: refund.createdAt,
 
   updatedAt: refund.updatedAt,
+
+  submittedBy: refund.submittedBy
+  ? String(refund.submittedBy)
+  : null,
+
+  gatewayStatus:
+    refund.gatewayStatus ?? null,
 });
 
 // Detect duplicate refund ledger entries.
@@ -325,6 +344,455 @@ export const prepareLateCheckoutRefund =
 
         message:
           "Unable to prepare refund.",
+      });
+    }
+  };
+
+  export const submitAdminOnlineRefund =
+  async (
+    req: AuthRequest,
+
+    res: Response
+  ) => {
+    try {
+      const { refundId } = req.params;
+
+      if (
+        typeof refundId !== "string" ||
+
+        !/^[a-fA-F0-9]{24}$/.test(
+          refundId
+        )
+      ) {
+        return res.status(400).json({
+          success: false,
+
+          message: "Invalid refund ID.",
+        });
+      }
+
+      if (
+        !req.userId ||
+
+        !mongoose.isValidObjectId(
+          req.userId
+        ) ||
+
+        req.role !== "admin"
+      ) {
+        return res.status(403).json({
+          success: false,
+
+          message:
+            "Administrator access is required.",
+        });
+      }
+
+      if (
+        process.env.RAZORPAY_REFUND_SUBMISSION_ENABLED !==
+        "true"
+      ) {
+        return res.status(503).json({
+          success: false,
+
+          message:
+            "Refund submission is currently disabled.",
+        });
+      }
+
+      if (
+        !process.env.RAZORPAY_KEY_ID?.startsWith(
+          "rzp_test_"
+        ) ||
+
+        !process.env.RAZORPAY_KEY_SECRET
+      ) {
+        return res.status(503).json({
+          success: false,
+
+          message:
+            "Refund submission requires Razorpay test credentials.",
+        });
+      }
+
+      // Require explicit confirmation.
+
+      if (req.body?.confirm !== true) {
+        return res.status(400).json({
+          success: false,
+
+          message:
+            "Explicit refund confirmation is required.",
+        });
+      }
+
+      await ensureOnlineRefundStorage();
+
+      const refund =
+        await OnlineRefund.findById(
+          refundId
+        );
+
+      if (!refund) {
+        return res.status(404).json({
+          success: false,
+
+          message:
+            "Refund record not found.",
+        });
+      }
+
+      if (refund.status !== "prepared") {
+        return res.status(409).json({
+          success: false,
+
+          message:
+            "Refund has already been submitted or requires reconciliation.",
+
+          refund:
+            serializeRefund(refund),
+        });
+      }
+
+      // Revalidate the original checkout.
+
+      const checkout =
+        await OnlineCheckout.findById(
+          refund.checkout
+        );
+
+      if (
+        !checkout ||
+
+        checkout.status !==
+          "requires_reconciliation" ||
+
+        checkout.inventoryStatus !==
+          "released" ||
+
+        checkout.recoveryError !==
+          "PAYMENT_CAPTURED_AFTER_INVENTORY_RELEASE" ||
+
+        checkout.order ||
+
+        !checkout.capturedAt ||
+
+        checkout.gatewayOrderId !==
+          refund.gatewayOrderId ||
+
+        checkout.capturedPaymentId !==
+          refund.gatewayPaymentId ||
+
+        checkout.amountPaise !==
+          refund.amountPaise ||
+
+        checkout.currency !== "INR" ||
+
+        String(checkout.user) !==
+          String(refund.user)
+      ) {
+        return res.status(409).json({
+          success: false,
+
+          message:
+            "Refund and checkout records do not reconcile.",
+        });
+      }
+
+      const existingOrder =
+        await Order.exists({
+          orderNumber:
+            `BR-ON-${String(checkout._id)}`,
+        });
+
+      if (existingOrder) {
+        return res.status(409).json({
+          success: false,
+
+          message:
+            "An associated customer order exists.",
+        });
+      }
+
+      const razorpay = getRazorpayClient();
+
+      // Check existing refunds directly
+      // with Razorpay.
+
+      const existingRefunds =
+        await razorpay.payments.fetchMultipleRefund(
+          refund.gatewayPaymentId,
+
+          {
+            count: 1,
+
+            skip: 0,
+          }
+        );
+
+      if (
+        !Array.isArray(
+          existingRefunds.items
+        )
+      ) {
+        throw new Error(
+          "INVALID_GATEWAY_REFUND_COLLECTION"
+        );
+      }
+
+      if (
+        existingRefunds.items.length > 0
+      ) {
+        await OnlineRefund.updateOne(
+          {
+            _id: refund._id,
+
+            status: "prepared",
+          },
+
+          {
+            $set: {
+              status:
+                "requires_reconciliation",
+
+              failureReason:
+                "EXISTING_GATEWAY_REFUND_FOUND",
+            },
+          }
+        );
+
+        return res.status(409).json({
+          success: false,
+
+          message:
+            "An existing Razorpay refund requires reconciliation.",
+        });
+      }
+
+      // Reverify the captured payment.
+
+      await fetchVerifiedRazorpayPayment(
+        checkout,
+
+        refund.gatewayPaymentId
+      );
+
+      const payment =
+        await razorpay.payments.fetch(
+          refund.gatewayPaymentId
+        );
+
+      if (
+        payment.id !==
+          refund.gatewayPaymentId ||
+
+        payment.order_id !==
+          refund.gatewayOrderId ||
+
+        payment.amount !==
+          refund.amountPaise ||
+
+        payment.currency !== "INR" ||
+
+        payment.status !== "captured" ||
+
+        payment.amount_refunded !== 0
+      ) {
+        return res.status(409).json({
+          success: false,
+
+          message:
+            "Payment is not eligible for a full refund.",
+        });
+      }
+
+      // Atomically claim the refund.
+      // Only one request can submit it.
+
+      const claimedRefund =
+        await OnlineRefund.findOneAndUpdate(
+          {
+            _id: refund._id,
+
+            status: "prepared",
+
+            gatewayRefundId: null,
+
+            submittedAt: null,
+          },
+
+          {
+            $set: {
+              status: "submitting",
+
+              submittedAt: new Date(),
+
+              submittedBy:
+                new mongoose.Types.ObjectId(
+                  req.userId
+                ),
+            },
+
+            $unset: {
+              failureReason: 1,
+            },
+          },
+
+          {
+            new: true,
+
+            runValidators: true,
+
+            writeConcern: {
+              w: "majority",
+            },
+          }
+        );
+
+      if (!claimedRefund) {
+        return res.status(409).json({
+          success: false,
+
+          message:
+            "Another request has already claimed this refund.",
+        });
+      }
+
+      try {
+        const result =
+          await submitRefundToRazorpay(
+            claimedRefund
+          );
+
+        // Keep successful submissions pending
+        // until independently verified.
+
+        const updatedRefund =
+          await OnlineRefund.findOneAndUpdate(
+            {
+              _id: claimedRefund._id,
+
+              status: "submitting",
+
+              gatewayRefundId: null,
+            },
+
+            {
+              $set: {
+                gatewayRefundId:
+                  result.gatewayRefundId,
+
+                gatewayStatus:
+                  result.gatewayStatus,
+
+                status:
+                  result.gatewayStatus ===
+                  "failed"
+                    ? "failed"
+                    : "pending",
+
+                ...(result.gatewayStatus ===
+                "failed"
+                  ? {
+                      failureReason:
+                        "GATEWAY_REFUND_FAILED",
+                    }
+                  : {}),
+              },
+            },
+
+            {
+              new: true,
+
+              runValidators: true,
+
+              writeConcern: {
+                w: "majority",
+              },
+            }
+          );
+
+        if (!updatedRefund) {
+          throw new Error(
+            "REFUND_RECORD_UPDATE_FAILED"
+          );
+        }
+
+        if (
+          updatedRefund.status === "failed"
+        ) {
+          return res.status(409).json({
+            success: false,
+
+            message:
+              "Razorpay reported a failed refund.",
+
+            refund:
+              serializeRefund(updatedRefund),
+          });
+        }
+
+        return res.status(202).json({
+          success: true,
+
+          message:
+            "Refund submitted successfully. Awaiting independent confirmation.",
+
+          refund:
+            serializeRefund(updatedRefund),
+        });
+      } catch (error) {
+        // Never reset an uncertain refund
+        // back to prepared.
+
+        await OnlineRefund.updateOne(
+          {
+            _id: claimedRefund._id,
+
+            status: "submitting",
+          },
+
+          {
+            $set: {
+              status:
+                "requires_reconciliation",
+
+              failureReason:
+                "REFUND_SUBMISSION_OUTCOME_UNCERTAIN",
+            },
+          }
+        );
+
+        console.error(
+          "Refund submission requires reconciliation:",
+
+          String(claimedRefund._id)
+        );
+
+        return res.status(503).json({
+          success: false,
+
+          message:
+            "Refund outcome is uncertain. Do not submit another refund.",
+
+          refundId:
+            String(claimedRefund._id),
+        });
+      }
+    } catch (error) {
+      console.error(
+        "Admin refund submission failed:",
+
+        error instanceof Error
+          ? error.name
+          : "UnknownError"
+      );
+
+      return res.status(500).json({
+        success: false,
+
+        message:
+          "Unable to process refund submission.",
       });
     }
   };
