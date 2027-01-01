@@ -6,43 +6,47 @@ import {
 } from "../middleware/auth.middleware";
 
 import {
+  getAdminOnlineRefunds,
+  getAdminLatePaymentCheckouts,
   prepareLateCheckoutRefund,
-
   submitAdminOnlineRefund,
 } from "../controllers/adminOnlineRefund.controller";
 
 const router = Router();
 
-// Only administrators can manage refunds.
+// Administrator access only.
 
-router.use(
-  protect,
-
-  authorize("admin")
-);
+router.use(protect, authorize("admin"));
 
 // Prevent caching of financial information.
 
 router.use((_req, res, next) => {
-  res.setHeader(
-    "Cache-Control",
-    "no-store"
-  );
-
+  res.setHeader("Cache-Control", "no-store");
   next();
 });
 
-// Prepare a late-payment refund.
+// Retrieve existing refund records.
+
+router.get("/", getAdminOnlineRefunds);
+
+// Retrieve unprepared late payment checkouts.
+
+router.get(
+  "/late-checkouts",
+  getAdminLatePaymentCheckouts
+);
+
+// Prepare a refund record.
 
 router.post(
   "/late-checkouts/:checkoutId/prepare",
-
   prepareLateCheckoutRefund
 );
 
+// Submit a prepared refund.
+
 router.post(
   "/:refundId/submit",
-
   submitAdminOnlineRefund
 );
 

@@ -52,6 +52,14 @@ export interface IOnlineRefund extends Document {
 
   processedAt?: Date;
 
+  verifiedAt?: Date;
+
+  verificationAttempts: number;
+
+  verificationNextAttemptAt?: Date;
+
+  verificationError?: string;
+
   failureReason?: string;
 
   createdAt: Date;
@@ -217,12 +225,37 @@ const onlineRefundSchema =
       submittedAt: Date,
 
       processedAt: Date,
+      verifiedAt: Date,
 
-      failureReason: {
+      verificationAttempts: {
+        type: Number,
+
+        default: 0,
+
+        min: 0,
+
+        validate: {
+          validator: Number.isSafeInteger,
+
+          message: "Invalid verification attempt count.",
+        },
+      },
+
+      verificationNextAttemptAt: {
+        type: Date,
+      },
+
+      verificationError: {
         type: String,
 
         maxlength: 500,
       },
+
+            failureReason: {
+              type: String,
+
+              maxlength: 500,
+            },
     },
 
     {
@@ -287,6 +320,14 @@ onlineRefundSchema.index({
   user: 1,
 
   createdAt: -1,
+});
+
+onlineRefundSchema.index({
+  status: 1,
+
+  verificationNextAttemptAt: 1,
+
+  createdAt: 1,
 });
 
 const OnlineRefund =

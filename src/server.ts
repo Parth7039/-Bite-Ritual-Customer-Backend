@@ -24,6 +24,10 @@ let stopOnlineCheckoutRecoveryWorker:
   | (() => Promise<void>)
   | undefined;
 
+  let stopOnlineRefundRecoveryWorker:
+  | (() => Promise<void>)
+  | undefined;
+
 let shuttingDown = false;
 
 const shutdown = async (
@@ -61,6 +65,8 @@ const shutdown = async (
     await stopRazorpayWebhookWorker?.();
 
     await stopOnlineCheckoutRecoveryWorker?.();
+
+    await stopOnlineRefundRecoveryWorker?.();
 
     await disconnectDatabase();
 
@@ -100,6 +106,15 @@ const startServer = async (): Promise<void> => {
 
     stopOnlineCheckoutRecoveryWorker =
       startOnlineCheckoutRecoveryWorker();
+
+    const {
+      startOnlineRefundRecoveryWorker,
+    } = await import(
+      "./workers/onlineRefundRecovery.worker.js"
+    );
+
+    stopOnlineRefundRecoveryWorker =
+      startOnlineRefundRecoveryWorker();
 
     const httpServer = app.listen(
       port,

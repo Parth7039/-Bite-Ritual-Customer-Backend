@@ -90,6 +90,18 @@ const serializeRefund = (
 
   gatewayStatus:
     refund.gatewayStatus ?? null,
+
+    verifiedAt:
+      refund.verifiedAt ?? null,
+
+    verificationAttempts:
+      refund.verificationAttempts ?? 0,
+
+    verificationNextAttemptAt:
+      refund.verificationNextAttemptAt ?? null,
+
+    verificationError:
+      refund.verificationError ?? null,
 });
 
 // Detect duplicate refund ledger entries.
@@ -796,3 +808,347 @@ export const prepareLateCheckoutRefund =
       });
     }
   };
+
+  // Supported refund listing filters.
+
+const refundListingStatuses = [
+  "prepared",
+  "submitting",
+  "pending",
+  "processed",
+  "failed",
+  "requires_reconciliation",
+] as const;
+
+// Validate pagination parameters.
+
+const parseRefundPagination = (
+  pageValue: unknown,
+  limitValue: unknown
+) => {
+  const parseNumber = (
+    value: unknown,
+    fallback: number,
+    maximum: number
+  ): number | null => {
+    if (value === undefined) {
+      return fallback;
+    }
+
+    if (
+      typeof value !== "string" ||
+      !/^[1-9]\d*$/.test(value)
+    ) {
+      return null;
+    }
+
+    const number = Number(value);
+
+    if (
+      !Number.isSafeInteger(number) ||
+      number > maximum
+    ) {
+      return null;
+    }
+
+    return number;
+  };
+
+  const page = parseNumber(pageValue, 1, 10000);
+  const limit = parseNumber(limitValue, 20, 50);
+
+  if (page === null || limit === null) {
+    return null;
+  }
+
+  return {
+    page,
+    limit,
+    skip: (page - 1) * limit,
+  };
+};
+
+// Refund submission availability.
+
+const isRefundSubmissionAvailable = (): boolean => {
+  return (
+    process.env.RAZORPAY_REFUND_SUBMISSION_ENABLED ===
+      "true" &&
+    process.env.RAZORPAY_KEY_ID?.startsWith(
+      "rzp_test_"
+    ) === true &&
+    Boolean(process.env.RAZORPAY_KEY_SECRET)
+  );
+};
+
+// GET /api/admin/refunds
+// Retrieve existing refund records.
+
+export const getAdminOnlineRefunds = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    const pagination = parseRefundPagination(
+      req.query.page,
+      req.query.limit
+    );
+
+    if (!pagination) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid pagination parameters.",
+      });
+    }
+
+    const statusValue = req.query.status;
+
+    const status = refundListingStatuses.find(
+      (entry) => entry === statusValue
+    );
+
+    if (
+      statusValue !== undefined &&
+      statusValue !== "all" &&
+      !status
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid refund status.",
+      });
+    }
+
+    const filter = status ? { status } : {};
+
+    const [refunds, totalItems] = await Promise.all([
+      OnlineRefund.find(filter)
+        .sort({
+          createdAt: -1,
+          _id: -1,
+        })
+        .skip(pagination.skip)
+        .limit(pagination.limit),
+
+      OnlineRefund.countDocuments(filter),
+    ]);
+
+    const totalPages = Math.max(
+      1,
+      Math.ceil(totalItems / pagination.limit)
+    );
+
+    return res.status(200).json({
+      success: true,
+
+      message: "Refund records retrieved successfully.",
+
+      submissionEnabled:
+        isRefundSubmissionAvailable(),
+
+      refunds: refunds.map((refund) =>
+        serializeRefund(refund)
+      ),
+
+      pagination: {
+        currentPage: pagination.page,
+        limit: pagination.limit,
+        totalItems,
+        totalPages,
+
+        hasNextPage:
+          pagination.page < totalPages,
+
+        hasPreviousPage:
+          pagination.page > 1,
+      },
+
+      filters: {
+        status: status ?? "all",
+      },
+    });
+  } catch (error) {
+    console.error(
+      "Admin refund listing error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve refund records.",
+    });
+  }
+};
+
+// GET /api/admin/refunds/late-checkouts
+// Retrieve captured payments requiring refund preparation.
+
+export const getAdminLatePaymentCheckouts = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    const pagination = parseRefundPagination(
+      req.query.page,
+      req.query.limit
+    );
+
+    if (!pagination) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid pagination parameters.",
+      });
+    }
+
+    const [result] = await OnlineCheckout.aggregate([
+      {
+        $match: {
+          status: "requires_reconciliation",
+
+          inventoryStatus: "released",
+
+          recoveryError:
+            "PAYMENT_CAPTURED_AFTER_INVENTORY_RELEASE",
+
+          currency: "INR",
+
+          order: null,
+
+          gatewayOrderId: {
+            $type: "string",
+            $regex: /^order_[a-zA-Z0-9]+$/,
+          },
+
+          capturedPaymentId: {
+            $type: "string",
+            $regex: /^pay_[a-zA-Z0-9]+$/,
+          },
+
+          capturedAt: {
+            $type: "date",
+          },
+
+          amountPaise: {
+            $gt: 0,
+            $lte: Number.MAX_SAFE_INTEGER,
+          },
+        },
+      },
+
+      // Exclude checkouts with existing refund records.
+
+      {
+        $lookup: {
+          from: OnlineRefund.collection.name,
+
+          localField: "_id",
+
+          foreignField: "checkout",
+
+          as: "existingRefunds",
+        },
+      },
+
+      {
+        $match: {
+          "existingRefunds.0": {
+            $exists: false,
+          },
+        },
+      },
+
+      {
+        $facet: {
+          checkouts: [
+            {
+              $sort: {
+                capturedAt: -1,
+                _id: -1,
+              },
+            },
+
+            {
+              $skip: pagination.skip,
+            },
+
+            {
+              $limit: pagination.limit,
+            },
+
+            {
+              $project: {
+                _id: 0,
+
+                checkoutId: {
+                  $toString: "$_id",
+                },
+
+                gatewayOrderId: 1,
+
+                gatewayPaymentId:
+                  "$capturedPaymentId",
+
+                amountPaise: 1,
+
+                currency: 1,
+
+                capturedAt: 1,
+
+                createdAt: 1,
+              },
+            },
+          ],
+
+          metadata: [
+            {
+              $count: "totalItems",
+            },
+          ],
+        },
+      },
+    ]);
+
+    const checkouts = result?.checkouts ?? [];
+
+    const totalItems =
+      result?.metadata?.[0]?.totalItems ?? 0;
+
+    const totalPages = Math.max(
+      1,
+      Math.ceil(totalItems / pagination.limit)
+    );
+
+    return res.status(200).json({
+      success: true,
+
+      message:
+        "Late payment checkouts retrieved successfully.",
+
+      checkouts,
+
+      pagination: {
+        currentPage: pagination.page,
+        limit: pagination.limit,
+        totalItems,
+        totalPages,
+
+        hasNextPage:
+          pagination.page < totalPages,
+
+        hasPreviousPage:
+          pagination.page > 1,
+      },
+    });
+  } catch (error) {
+    console.error(
+      "Late payment checkout listing error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+
+      message:
+        "Unable to retrieve late payment checkouts.",
+    });
+  }
+};
