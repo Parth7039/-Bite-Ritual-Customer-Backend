@@ -1,9 +1,15 @@
 import { Response } from "express";
+import mongoose from "mongoose";
 import { z } from "zod";
 
 import type { QueryFilter } from "mongoose";
 
 import Order from "../models/Order";
+
+import {
+  OnlineFulfillmentPaymentError,
+  validateOnlineFulfillmentPayment,
+} from "../utils/validateOnlineFulfillmentPayment";
 
 import OrderFulfillment, {
   type IOrderFulfillment,
@@ -13,6 +19,8 @@ import OrderFulfillment, {
 import type {
   VendorRequest,
 } from "../middleware/vendor.middleware";
+
+class FulfillmentParentUnavailableError extends Error {}
 
 type FulfillmentManager = "admin" | "vendor";
 
@@ -388,60 +396,93 @@ export const createFulfillmentStatusHandler = (
       // Atomically verify ownership,
       // previous status and document version.
 
-      const updatedOrder =
-        await OrderFulfillment.findOneAndUpdate(
-          {
-            ...ownershipFilter,
+      const updatedOrder = await (async () => {
+        const session = await mongoose.startSession();
 
-            status: {
-              $in: previousStatuses[status],
-            },
+        try {
+          return await session.withTransaction(async () => {
+            // Check ownership and original state before reading payment evidence.
+            const existing = await OrderFulfillment.findOne({
+              ...ownershipFilter,
+              status: { $in: previousStatuses[status] },
+              __v: version,
+            }).select("order").session(session);
 
-            __v: version,
-          },
+            if (!existing) return null;
 
-          {
-            $set: {
-              status,
+            const parent = await Order.findById(existing.order).session(session);
 
-              ...shipmentFields,
+            if (!parent) {
+              throw new FulfillmentParentUnavailableError();
+            }
 
-              ...deliveryFields,
-            },
+            if (parent.paymentMethod === "razorpay") {
+              await validateOnlineFulfillmentPayment(parent, session);
+            }
 
-            ...(payload.status === "shipped" &&
-            !payload.trackingUrl
-              ? {
-                  $unset: {
-                    trackingUrl: 1,
+            // Existing COD status transitions remain unchanged.
+            return await OrderFulfillment.findOneAndUpdate(
+                {
+                  ...ownershipFilter,
+
+                  status: {
+                    $in: previousStatuses[status],
                   },
+
+                  __v: version,
+                },
+
+                {
+                  $set: {
+                    status,
+
+                    ...shipmentFields,
+
+                    ...deliveryFields,
+                  },
+
+                  ...(payload.status === "shipped" &&
+                  !payload.trackingUrl
+                    ? {
+                        $unset: {
+                          trackingUrl: 1,
+                        },
+                      }
+                    : {}),
+
+                  $push: {
+                    trackingHistory: {
+                      status,
+
+                      description:
+                        statusDescriptions[status],
+
+                      timestamp: now,
+                    },
+                  },
+
+                  $inc: {
+                    __v: 1,
+                  },
+                },
+
+                {
+                  new: true,
+
+                  runValidators: true,
+                  session,
                 }
-              : {}),
-
-            $push: {
-              trackingHistory: {
-                status,
-
-                description:
-                  statusDescriptions[status],
-
-                timestamp: now,
-              },
-            },
-
-            $inc: {
-              __v: 1,
-            },
-          },
-
-          {
-            new: true,
-
-            runValidators: true,
-          }
-        )
-          .select("_id status __v updatedAt")
-          .lean();
+              )
+                .select("_id status __v updatedAt")
+                .lean();
+          }, {
+            readConcern: { level: "snapshot" },
+            writeConcern: { w: "majority" },
+          });
+        } finally {
+          await session.endSession();
+        }
+      })();
 
       // Handle conflicts or unavailable fulfillments.
 
@@ -501,6 +542,22 @@ export const createFulfillmentStatusHandler = (
       });
 
     } catch (error) {
+      if (error instanceof FulfillmentParentUnavailableError) {
+        return res.status(409).json({
+          success: false,
+          code: "ORDER_NOT_AVAILABLE",
+          message: "The parent order is unavailable for fulfillment management.",
+        });
+      }
+
+      if (error instanceof OnlineFulfillmentPaymentError) {
+        return res.status(409).json({
+          success: false,
+          code: "ONLINE_FULFILLMENT_RECONCILIATION_REQUIRED",
+          message: error.message,
+        });
+      }
+
       console.error(
         `${manager} fulfillment status error:`,
         error

@@ -8,6 +8,7 @@ import VendorSettlement, {
 } from "../models/VendorSettlement";
 import VendorEarning from "../models/VendorEarning";
 import Vendor from "../models/Vendor";
+import Order from "../models/Order";
 
 import {
   VendorSettlementError,
@@ -254,6 +255,29 @@ export const getAvailableVendorEarnings = adminEndpoint(async (req, res) => {
         vendorAmountPaise: { $gt: 0, $lte: Number.MAX_SAFE_INTEGER },
       },
     },
+    // The current settlement item schema and operations require
+    // a COD fulfillment payment receipt. Do not list online earnings
+    // as payable until their separate collection evidence is supported.
+    {
+      $lookup: {
+        from: Order.collection.name,
+        localField: "order",
+        foreignField: "_id",
+        pipeline: [
+          {
+            $match: {
+              fulfillmentVersion: 1,
+              paymentMethod: "cod",
+            },
+          },
+          { $project: { _id: 1 } },
+          { $limit: 1 },
+        ],
+        as: "codSourceOrder",
+      },
+    },
+    { $match: { "codSourceOrder.0": { $exists: true } } },
+
     // Also exclude active claims even when an earning's pointer is missing.
     {
       $lookup: {
