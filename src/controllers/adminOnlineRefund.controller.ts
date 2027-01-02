@@ -26,6 +26,14 @@ import {
   submitRefundToRazorpay,
 } from "../utils/razorpayRefund";
 
+import {
+  LateCheckoutRefundGuardError,
+  isLateCheckoutRefundWorkflowCompatible,
+  requireLateCheckoutRefundWorkflow,
+  lockLateCheckoutForRefund,
+  matchesLateCheckoutRefund,
+} from "../utils/lateCheckoutRefundGuard";
+
 let storagePromise: Promise<void> | undefined;
 
 export const ensureOnlineRefundStorage =
@@ -160,189 +168,84 @@ export const prepareLateCheckoutRefund =
         });
       }
 
+      requireLateCheckoutRefundWorkflow();
       await ensureOnlineRefundStorage();
 
-      // Return an existing refund without duplication.
-
-      const existingRefund =
-        await OnlineRefund.findOne({
-          checkout: checkoutId,
-        });
-
-      if (existingRefund) {
-        return res.status(200).json({
-          success: true,
-
-          message:
-            "A refund record already exists.",
-
-          refund:
-            serializeRefund(existingRefund),
-        });
-      }
-
-      const checkout =
-        await OnlineCheckout.findById(
-          checkoutId
-        );
-
-      if (!checkout) {
-        return res.status(404).json({
-          success: false,
-
-          message:
-            "Online checkout not found.",
-        });
-      }
-
-      // Only late captured payments without
-      // a corresponding order are eligible.
-
-      if (
-        checkout.status !==
-          "requires_reconciliation" ||
-
-        checkout.inventoryStatus !==
-          "released" ||
-
-        checkout.recoveryError !==
-          "PAYMENT_CAPTURED_AFTER_INVENTORY_RELEASE" ||
-
-        checkout.order ||
-
-        !checkout.gatewayOrderId ||
-
-        !checkout.capturedPaymentId ||
-
-        !checkout.capturedAt ||
-
-        checkout.currency !== "INR" ||
-
-        !Number.isSafeInteger(
-          checkout.amountPaise
-        ) ||
-
-        checkout.amountPaise <= 0
-      ) {
-        return res.status(409).json({
-          success: false,
-
-          message:
-            "Checkout is not eligible for a late-payment refund.",
-        });
-      }
-
-      // Verify that no customer order exists.
-
-      const existingOrder =
-        await Order.exists({
-          orderNumber:
-            `BR-ON-${String(checkout._id)}`,
-        });
-
-      if (existingOrder) {
-        return res.status(409).json({
-          success: false,
-
-          message:
-            "An associated order exists. Administrative reconciliation is required.",
-        });
-      }
-
-      const reference =
-        `BR-RF-${String(checkout._id)}`;
-
-      let refund: IOnlineRefund;
+      const adminId = new mongoose.Types.ObjectId(req.userId);
+      const session = await mongoose.startSession();
+      let result: { refund: IOnlineRefund; created: boolean } | undefined;
 
       try {
-        // Create a permanent refund request.
+        result = await session.withTransaction(async () => {
+          requireLateCheckoutRefundWorkflow();
 
-        refund = await OnlineRefund.create({
-          checkout: checkout._id,
+          const checkout = await OnlineCheckout.findById(checkoutId).session(session);
+          if (!checkout) {
+            throw new LateCheckoutRefundGuardError(
+              404, "CHECKOUT_NOT_FOUND", "Online checkout not found."
+            );
+          }
 
-          user: checkout.user,
-
-          gatewayOrderId:
-            checkout.gatewayOrderId,
-
-          gatewayPaymentId:
-            checkout.capturedPaymentId,
-
-          receipt: reference,
-
-          idempotencyKey: reference,
-
-          currency: "INR",
-
-          amountPaise:
-            checkout.amountPaise,
-
-          reason:
-            "late_capture_after_release",
-
-          status: "prepared",
-
-          requestedBy:
-            new mongoose.Types.ObjectId(
-              req.userId
-            ),
-        });
-      } catch (error) {
-        if (!isDuplicateKeyError(error)) {
-          throw error;
-        }
-
-        // Another administrator may have
-        // prepared the same refund concurrently.
-
-        const duplicate =
-          await OnlineRefund.findOne({
+          const existingRefund = await OnlineRefund.findOne({
             checkout: checkout._id,
-          });
+          }).session(session);
 
-        if (
-          !duplicate ||
+          // Verify the same checkout even for a repeated prepare request.
+          // The checkout write and new refund record commit together.
+          await lockLateCheckoutForRefund(checkout, session, existingRefund ?? undefined);
 
-          duplicate.gatewayOrderId !==
-            checkout.gatewayOrderId ||
+          if (existingRefund) {
+            return { refund: existingRefund, created: false };
+          }
 
-          duplicate.gatewayPaymentId !==
-            checkout.capturedPaymentId ||
+          const reference = `BR-RF-${String(checkout._id)}`;
 
-          duplicate.amountPaise !==
-            checkout.amountPaise ||
+          const [refund] = await OnlineRefund.create([{
+            checkout: checkout._id,
+            user: checkout.user,
+            gatewayOrderId: checkout.gatewayOrderId,
+            gatewayPaymentId: checkout.capturedPaymentId,
+            receipt: reference,
+            idempotencyKey: reference,
+            currency: "INR",
+            amountPaise: checkout.amountPaise,
+            reason: "late_capture_after_release",
+            status: "prepared",
+            requestedBy: adminId,
+          }], { session });
 
-          String(duplicate.user) !==
-            String(checkout.user)
-        ) {
-          return res.status(409).json({
-            success: false,
-
-            message:
-              "Conflicting refund records require reconciliation.",
-          });
-        }
-
-        return res.status(200).json({
-          success: true,
-
-          message:
-            "A refund record already exists.",
-
-          refund:
-            serializeRefund(duplicate),
+          if (!refund) throw new Error("REFUND_CREATION_FAILED");
+          return { refund, created: true };
+        }, {
+          readConcern: { level: "snapshot" },
+          writeConcern: { w: "majority" },
         });
+      } finally {
+        await session.endSession();
       }
 
-      return res.status(201).json({
+      if (!result) throw new Error("REFUND_PREPARATION_TRANSACTION_FAILED");
+
+      return res.status(result.created ? 201 : 200).json({
         success: true,
-
-        message:
-          "Refund prepared successfully. No refund has been submitted to Razorpay.",
-
-        refund: serializeRefund(refund),
+        message: result.created
+          ? "Refund prepared successfully. No refund has been submitted to Razorpay."
+          : "A refund record already exists.",
+        refund: serializeRefund(result.refund),
       });
     } catch (error) {
+      if (error instanceof LateCheckoutRefundGuardError) {
+        return res.status(error.statusCode).json({
+          success: false, code: error.code, message: error.message,
+        });
+      }
+      if (isDuplicateKeyError(error)) {
+        return res.status(409).json({
+          success: false,
+          code: "REFUND_ALREADY_EXISTS",
+          message: "A competing refund record exists. Refresh and review the record before retrying.",
+        });
+      }
       console.error(
         "Prepare late checkout refund failed:",
 
@@ -399,6 +302,8 @@ export const prepareLateCheckoutRefund =
             "Administrator access is required.",
         });
       }
+
+      requireLateCheckoutRefundWorkflow();
 
       if (
         process.env.RAZORPAY_REFUND_SUBMISSION_ENABLED !==
@@ -526,6 +431,13 @@ export const prepareLateCheckoutRefund =
         });
       }
 
+      if (!matchesLateCheckoutRefund(checkout, refund)) {
+        return res.status(409).json({
+          success: false,
+          message: "Refund references do not match the original checkout.",
+        });
+      }
+
       const razorpay = getRazorpayClient();
 
       // Check existing refunds directly
@@ -618,48 +530,71 @@ export const prepareLateCheckoutRefund =
         });
       }
 
-      // Atomically claim the refund.
-      // Only one request can submit it.
+      // Claim only after re-reading the checkout and refund in a
+      // transaction. No provider network calls occur in this transaction.
+      const adminId = new mongoose.Types.ObjectId(req.userId);
+      const session = await mongoose.startSession();
+      let claimedRefund: IOnlineRefund | null | undefined;
 
-      const claimedRefund =
-        await OnlineRefund.findOneAndUpdate(
-          {
-            _id: refund._id,
+      try {
+        claimedRefund = await session.withTransaction(async () => {
+          requireLateCheckoutRefundWorkflow();
 
-            status: "prepared",
-
-            gatewayRefundId: null,
-
-            submittedAt: null,
-          },
-
-          {
-            $set: {
-              status: "submitting",
-
-              submittedAt: new Date(),
-
-              submittedBy:
-                new mongoose.Types.ObjectId(
-                  req.userId
-                ),
-            },
-
-            $unset: {
-              failureReason: 1,
-            },
-          },
-
-          {
-            new: true,
-
-            runValidators: true,
-
-            writeConcern: {
-              w: "majority",
-            },
+          if (!isRefundSubmissionAvailable()) {
+            throw new LateCheckoutRefundGuardError(
+              503, "REFUND_SUBMISSION_DISABLED", "Refund submission is currently disabled."
+            );
           }
-        );
+
+          const freshRefund = await OnlineRefund.findById(refund._id).session(session);
+
+          if (
+            !freshRefund ||
+            freshRefund.status !== "prepared" ||
+            freshRefund.gatewayRefundId ||
+            freshRefund.submittedAt ||
+            freshRefund.gatewayOrderId !== refund.gatewayOrderId ||
+            freshRefund.gatewayPaymentId !== refund.gatewayPaymentId ||
+            freshRefund.amountPaise !== refund.amountPaise ||
+            freshRefund.receipt !== refund.receipt ||
+            freshRefund.idempotencyKey !== refund.idempotencyKey ||
+            String(freshRefund.checkout) !== String(refund.checkout) ||
+            String(freshRefund.user) !== String(refund.user)
+          ) return null;
+
+          const freshCheckout = await OnlineCheckout.findById(freshRefund.checkout).session(session);
+          if (!freshCheckout) {
+            throw new LateCheckoutRefundGuardError(
+              409, "REFUND_CHECKOUT_MISMATCH", "Refund checkout no longer exists."
+            );
+          }
+
+          await lockLateCheckoutForRefund(freshCheckout, session, freshRefund);
+
+          return OnlineRefund.findOneAndUpdate(
+            {
+              _id: freshRefund._id,
+              status: "prepared",
+              gatewayRefundId: null,
+              submittedAt: null,
+            },
+            {
+              $set: {
+                status: "submitting",
+                submittedAt: new Date(),
+                submittedBy: adminId,
+              },
+              $unset: { failureReason: 1 },
+            },
+            { new: true, runValidators: true, session }
+          );
+        }, {
+          readConcern: { level: "snapshot" },
+          writeConcern: { w: "majority" },
+        });
+      } finally {
+        await session.endSession();
+      }
 
       if (!claimedRefund) {
         return res.status(409).json({
@@ -671,6 +606,8 @@ export const prepareLateCheckoutRefund =
       }
 
       try {
+        requireLateCheckoutRefundWorkflow();
+
         const result =
           await submitRefundToRazorpay(
             claimedRefund
@@ -792,6 +729,11 @@ export const prepareLateCheckoutRefund =
         });
       }
     } catch (error) {
+      if (error instanceof LateCheckoutRefundGuardError) {
+        return res.status(error.statusCode).json({
+          success: false, code: error.code, message: error.message,
+        });
+      }
       console.error(
         "Admin refund submission failed:",
 
@@ -872,6 +814,7 @@ const parseRefundPagination = (
 
 const isRefundSubmissionAvailable = (): boolean => {
   return (
+    isLateCheckoutRefundWorkflowCompatible() &&
     process.env.RAZORPAY_REFUND_SUBMISSION_ENABLED ===
       "true" &&
     process.env.RAZORPAY_KEY_ID?.startsWith(

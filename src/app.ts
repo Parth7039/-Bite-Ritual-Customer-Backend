@@ -26,6 +26,7 @@ import { getAllowedOrigins } from "./config/env";
 import onlineCheckoutRoutes from "./routes/onlineCheckout.routes";
 import razorpayWebhookRoutes from "./routes/razorpayWebhook.routes";
 import adminOnlineRefundRoutes from "./routes/adminOnlineRefund.routes";
+import adminOnlineCollectionRoutes from "./routes/adminOnlineCollection.routes";
 
 const app = express();
 app.disable("x-powered-by");
@@ -207,6 +208,18 @@ app.use(
   onlineCheckoutRoutes
 );
 
+// Administrative online refund management.
+app.use(
+  "/api/admin/refunds",
+  adminOnlineRefundRoutes
+);
+
+// Administrative online collection management.
+app.use(
+  "/api/admin/online-collections",
+  adminOnlineCollectionRoutes
+);
+
 // Handle unknown API endpoints.
 
 app.use((_req, res) => {
@@ -277,5 +290,11 @@ const errorHandler: ErrorRequestHandler = (
 };
 
 app.use(errorHandler);
+
+// Admin online collection management.
+app.use(
+  "/api/admin/online-collections",
+  adminOnlineCollectionRoutes
+);
 
 export default app;

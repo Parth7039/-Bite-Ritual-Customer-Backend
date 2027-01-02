@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import VendorSettlement, {
   MAX_SETTLEMENT_EARNINGS,
+  getVendorSettlementPaymentSource,
   type IVendorSettlement,
   type IVendorSettlementItem,
   type VendorSettlementStatus,
@@ -252,6 +253,7 @@ const validateEarning = async (
     earning: earning._id,
     order: earning.order,
     fulfillment: earning.fulfillment,
+    paymentSource: "cod",
     payment: receipt._id,
     grossAmountPaise: earning.grossAmountPaise,
     commissionAmountPaise: earning.commissionAmountPaise,
@@ -294,6 +296,20 @@ const findForTransition = async (
   }
 
   await validateDocument(settlement);
+
+  // Interim guard: the current settlement operation validates only COD
+  // receipts. Never start, confirm or cancel an online-source batch
+  // through this legacy handler, even if a feature flag was enabled.
+  if (settlement.items.some(
+    (item) => getVendorSettlementPaymentSource(item) !== "cod"
+  )) {
+    return fail(
+      "ONLINE_SETTLEMENT_OPERATIONS_NOT_READY",
+      "Online vendor settlement operations are not yet enabled.",
+      503
+    );
+  }
+
   return settlement;
 };
 
@@ -318,6 +334,8 @@ const verifyReservedEarnings = async (
     if (
       !sameId(current.order, item.order) ||
       !sameId(current.fulfillment, item.fulfillment) ||
+      getVendorSettlementPaymentSource(current) !==
+        getVendorSettlementPaymentSource(item) ||
       !sameId(current.payment, item.payment) ||
       current.grossAmountPaise !== item.grossAmountPaise ||
       current.commissionAmountPaise !== item.commissionAmountPaise ||

@@ -12,16 +12,31 @@ export type VendorSettlementStatus = (typeof vendorSettlementStatuses)[number];
 
 export const MAX_SETTLEMENT_EARNINGS = 100;
 
+export const vendorSettlementPaymentSources = ["cod", "razorpay"] as const;
+export type VendorSettlementPaymentSource =
+  (typeof vendorSettlementPaymentSources)[number];
+
 export interface IVendorSettlementItem {
   earning: Types.ObjectId;
   order: Types.ObjectId;
   fulfillment: Types.ObjectId;
+  // Historical records may omit the source; these are COD receipts.
+  // For Razorpay this references ONE OnlineFulfillmentCollection, not
+  // the whole customer payment or bank settlement.
+  paymentSource?: VendorSettlementPaymentSource;
   payment: Types.ObjectId;
   grossAmountPaise: number;
   commissionAmountPaise: number;
   vendorAmountPaise: number;
   eligibleAt: Date;
 }
+
+// Undefined is legacy COD. Invalid values such as null must not be
+// silently interpreted as COD (schema validation rejects them).
+export const getVendorSettlementPaymentSource = (
+  item: Pick<IVendorSettlementItem, "paymentSource">
+): VendorSettlementPaymentSource =>
+  item.paymentSource === undefined ? "cod" : item.paymentSource;
 
 export interface IVendorSettlement extends Document {
   _id: Types.ObjectId;
@@ -75,7 +90,25 @@ const settlementItemSchema = new Schema<IVendorSettlementItem>(
     earning: { type: Schema.Types.ObjectId, ref: "VendorEarning", required: true, immutable: true },
     order: { type: Schema.Types.ObjectId, ref: "Order", required: true, immutable: true },
     fulfillment: { type: Schema.Types.ObjectId, ref: "OrderFulfillment", required: true, immutable: true },
-    payment: { type: Schema.Types.ObjectId, ref: "FulfillmentPayment", required: true, immutable: true },
+    paymentSource: {
+      type: String,
+      enum: vendorSettlementPaymentSources,
+      default: "cod",
+      required: true,
+      immutable: true,
+    },
+    payment: {
+      type: Schema.Types.ObjectId,
+      // Preserve COD population and distinguish per-fulfillment online
+      // evidence. Operations must also explicitly validate the source.
+      ref: function (this: IVendorSettlementItem) {
+        return getVendorSettlementPaymentSource(this) === "razorpay"
+          ? "OnlineFulfillmentCollection"
+          : "FulfillmentPayment";
+      },
+      required: true,
+      immutable: true,
+    },
     grossAmountPaise: snapshotAmount(1),
     commissionAmountPaise: snapshotAmount(),
     vendorAmountPaise: snapshotAmount(1),
@@ -162,6 +195,24 @@ vendorSettlementSchema.pre("validate", function () {
   let vendor = 0;
 
   for (const item of this.items ?? []) {
+    const source = getVendorSettlementPaymentSource(item);
+
+    if (source !== "cod" && source !== "razorpay") {
+      this.invalidate("items", "Invalid settlement payment source.");
+      return;
+    }
+
+    // Additional feature gate for NEW online claims. Existing history is
+    // retained even while writes are disabled. The current service still
+    // supports COD only; this flag alone cannot enable online payouts.
+    if (
+      this.isNew && source === "razorpay" &&
+      process.env.ONLINE_VENDOR_SETTLEMENTS_ENABLED !== "true"
+    ) {
+      this.invalidate("items", "Online vendor settlement preparation is disabled.");
+      return;
+    }
+
     if (
       !item.earning || !item.fulfillment || !item.payment || !item.order ||
       earnings.has(String(item.earning)) ||
@@ -256,8 +307,11 @@ vendorSettlementSchema.pre("validate", function () {
   }
 });
 
-// Unique multikey indexes ensure no earning, fulfillment or payment can be
-// claimed by two active batches. Cancelled batches retain their history.
+// Keep all existing unique indexes unchanged. payment is the unique
+// per-fulfillment evidence ID for BOTH sources. Indexing the entire
+// parent online collection instead would prevent legitimate multi-vendor
+// settlement. Cross-source ObjectId collisions conservatively fail closed.
+// Cancelled batches retain their history.
 vendorSettlementSchema.index(
   { "items.earning": 1 },
   { unique: true, partialFilterExpression: { active: true }, name: "unique_active_settlement_earning" }
